@@ -70,7 +70,7 @@ bashy transcribe --model base --language auto --format srt \
 ```
 
 The installer registers stages only. Register the existing editable pipeline as
-shown in [the transcription skill](../../../skills/bashy/commands/transcribe.md)
+shown in [the transcription skill](https://github.com/qiangli/bashy/blob/main/skills/bashy/commands/transcribe.md)
 to use the `transcribe` front door or either skill/script orientation.
 
 `default` means multilingual `base`. Model IDs, sizes and SHA-256 digests come

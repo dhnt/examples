@@ -1,7 +1,7 @@
 # Replicate API media rods (Sprint 627 M5)
 
 `song-replicate`, `image-replicate` (`image.generate` and `image.edit`), and
-`animate-replicate` implement the [service rod contract](../../docs/service-rod-contract.md).
+`animate-replicate` implement the [service rod contract](https://github.com/qiangli/bashy/blob/main/docs/service-rod-contract.md).
 They are registered by `bashy-defaults apply` with route `api` and a declared
 `spend` effect. The same bootstrap imports `replicate.yaml`, whose five
 commands use `mode: http`: four prediction creations and one prediction read.

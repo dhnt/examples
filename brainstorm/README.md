@@ -1,7 +1,7 @@
 # Team brainstorm
 
 A first-party LAN brainstorming board under the repository's permissive
-[BSD-3-Clause license](../../LICENSE). No accounts, containers,
+[BSD-3-Clause license](../LICENSE). No accounts, containers,
 database service, external web assets, or AI calls. Participants use a browser.
 
 `brainstorm.bsh` is the canonical Bash# body: an embedded `~~~skill` face,

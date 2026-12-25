@@ -86,7 +86,7 @@ the Windows VC runtime, and the compiler toolchain remains a separate gate.
 
 For operator-host preparation, run
 `bashy examples/transcribe/dependencies/prepare_python_host.sh --plan` on the
-native target. The [six-target procedure and remaining admission gates](../../../docs/sprint-503/python-operator-install-plan.md)
+native target. The [six-target procedure and remaining admission gates](https://github.com/qiangli/bashy/blob/main/docs/sprint-503/python-operator-install-plan.md)
 cover the pinned Python.org macOS/Windows installer artifacts, native signature
 checks, Windows System32 VC prerequisite, and the existing Linux signed-source
 route. `--verify-artifact` checks the pinned package without installation.
@@ -122,7 +122,7 @@ archive setup script is specific to the CI tool cache and is not an admitted
 product install path. The explicit Linux source build below passed native
 source-build and offline byte-recheck gates on amd64 and arm64 in
 [run 40207782322](https://github.com/qiangli/bashy/actions/runs/40207782322).
-The [retained evidence](../../../docs/sprint-503/evidence/linux-python-source-40207782322/review.json)
+The [retained evidence](https://github.com/qiangli/bashy/blob/main/docs/sprint-503/evidence/linux-python-source-40207782322/review.json)
 records 3,356 installed files, 71 extension modules, and exact system-library
 closure for each target. A later review found that both builds lacked the
 `_bz2` and `_lzma` native modules; the previous presence-only check of their

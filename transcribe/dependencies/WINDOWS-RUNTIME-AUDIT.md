@@ -53,7 +53,7 @@ workflow identity. Both Windows executables have the correct PE machine type.
 An independent `/usr/bin/objdump -p` import inspection matched the native
 reports: each imports 15 Windows OS/UCRT DLLs and **zero** external VC or
 third-party C++ runtime DLLs. Exact artifact IDs, digests, imports and
-toolchain pins are in the [review ledger](../../../docs/sprint-503/evidence/windows-static-whisper-40207606199.json).
+toolchain pins are in the [review ledger](https://github.com/qiangli/bashy/blob/main/docs/sprint-503/evidence/windows-static-whisper-40207606199.json).
 
 This establishes a candidate Windows dynamic-runtime boundary. Static-linked
 runtime notices, signed release/install policy, external Python and the

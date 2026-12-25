@@ -1,0 +1,8 @@
+transcribe/*.py text eol=lf
+transcribe/*.bsh text eol=lf
+transcribe/dependencies/*.json text eol=lf
+transcribe/fixtures/*.json text eol=lf
+transcribe/fixtures/*.wav binary
+transcribe/fixtures/*.webm binary
+transcribe/dependencies/notices/sources/*.txt -text
+transcribe/dependencies/notices/source-pins.json text eol=lf

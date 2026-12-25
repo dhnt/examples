@@ -1,7 +1,18 @@
+# dhnt examples
+
+Small apps, scripts and recipes you can run, read and change with
+[bashy](https://github.com/qiangli/bashy). New here? Play
+[Check It Twice](check-it-twice/): does your AI agent look at a script before it
+runs it?
+
+This collection is also mounted as `examples/` in the bashy checkout. A few
+folders, such as `today`, are part of the bashy Go module and build there.
+
 # Find a starting point
 
-Search this collection before evaluating another tool. From the Bashy checkout,
-run these commands with Python 3. Searching reads only [catalog.yaml](catalog.yaml).
+Search this collection before evaluating another tool. From the bashy checkout,
+or from a clone of this repository without the `cd`, run these commands with
+Python 3. Searching reads only [catalog.yaml](catalog.yaml).
 You can also open it directly and search for a name or task.
 
 ```sh
