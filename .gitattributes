@@ -1,3 +1,5 @@
+*.sh text eol=lf
+*.expected text eol=lf
 transcribe/*.py text eol=lf
 transcribe/*.bsh text eol=lf
 transcribe/dependencies/*.json text eol=lf

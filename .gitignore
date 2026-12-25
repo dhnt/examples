@@ -1,0 +1,6 @@
+bin/
+!toolbox/bin/
+!toolbox/bin/toolbox
+*.exe
+.DS_Store
+.shapeware/
