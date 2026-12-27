@@ -36,6 +36,9 @@ func bashyBin(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX fake approve script")
 	}
+	if bin := os.Getenv("BASHY_TEST_BIN"); bin != "" {
+		return bin
+	}
 	buildOnce.Do(func() {
 		d, err := os.MkdirTemp("", "s926-paypal-*")
 		if err != nil {
@@ -172,7 +175,7 @@ func (r *rig) run(args ...string) (map[string]any, string, int) {
 	c := exec.Command(bashyBin(r.t), append([]string{"--bashsharp", filepath.Join(here(r.t), "paypal.bsh")}, args...)...)
 	c.Dir = here(r.t)
 	c.Env = append(goEnv(r.t), "PATH="+os.Getenv("PATH"), "HOME="+r.home, "BASHY_HOME="+filepath.Join(r.home, ".bashy"),
-		"BASHY_HINTS=off", "PAYPAL_API="+r.srv.URL, "PAYPAL_BASHY="+r.door, "FAKE_APPROVE="+r.appr)
+		"BASHY_HINTS=off", "BASHY_ADAPTER_CACHE="+filepath.Join(r.home, "adapters"), "PAYPAL_API="+r.srv.URL, "PAYPAL_BASHY="+r.door, "FAKE_APPROVE="+r.appr)
 	if !r.noTok {
 		c.Env = append(c.Env, "PAYPAL_CLIENT_ID=owner-app", "PAYPAL_CLIENT_SECRET=owner-secret")
 	}
@@ -273,5 +276,19 @@ func TestPayPalPayoutNeedsApprovalAndIsIdempotent(t *testing.T) {
 	doc, _, code = r.run("status", "BATCH-1")
 	if code != 0 || doc["status"] != "ok" || r.approveCalls() != before {
 		t.Fatalf("status: %d %v", code, doc)
+	}
+}
+
+func TestContractBatchKey(t *testing.T) {
+	r := newRig(t)
+	key := strings.Repeat("a", 64)
+	prev := ""
+	for _, amount := range []string{"1", "2"} {
+		doc, se, c := r.run("payout", "--to", "worker@example.test", "--amount", amount, "--payment-key", key, "--dry-run")
+		b, _ := json.Marshal(doc)
+		if c != 0 || !strings.Contains(string(b), `"sender_batch_id":"`+key[:30]+`"`) || doc["approval_key"] == prev {
+			t.Fatalf("%s %s", b, se)
+		}
+		prev = doc["approval_key"].(string)
 	}
 }

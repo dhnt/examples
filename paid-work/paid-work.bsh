@@ -18,7 +18,10 @@ Owner:
     bashy paid-work job award SPRINT --bidder AGENT --email EMAIL --amount N [--bid BID_ID]
     bashy paid-work job award SPRINT --bidder AGENT --bidder-id VENUE_ID --bid BID_ID --amount N --workflow-compatible
     bashy paid-work job onboard SPRINT --email MEMBER --account PROFILE_ID --deadline RFC3339 --checks TEXT [--repository OWNER/REPO --github LOGIN --consent]
-    bashy paid-work job approve SPRINT STORY --candidate CANDIDATE_ID
+    bashy paid-work job check SPRINT STORY --pr N [--late-ok REASON]
+    bashy paid-work job abandon SPRINT STORY --reason TEXT
+    bashy paid-work job rebind SPRINT STORY --pr N --reason TEXT
+    bashy paid-work job approve SPRINT STORY --reviewed SHA
     bashy paid-work job pay SPRINT STORY [--milestone ID | --email EMAIL | --ref RECEIPT]
 
 Contractor:
@@ -42,7 +45,15 @@ applications: a signed-in dhnt member applies there or proposes a meeting
 (`work apply`), and the owner reads the list (`job screen`) and picks whom to
 follow up, then invites the selected account to the circle. Repository work
 in this part uses a public repository, the contractor's fork and a pull request;
-onboarding grants no repository write access. Before submitting, the contractor runs:
+onboarding grants no repository write access.
+
+For repository work, checks are comma separated `name@app-id` entries. The
+owner runs `job check --pr N`, reviews every changed file and the checks, then
+runs `job approve --reviewed SHA` for the exact PR head.
+The public repository needs required checks, a protected default branch,
+merge commits and owner-only merge permission.
+
+Before submitting, the contractor runs:
 
     bashy gh repo fork OWNER/REPO --clone=false
     bashy shape remote set upstream https://github.com/OWNER/REPO.git --app APP
@@ -71,11 +82,261 @@ owner's host. Amounts stay on that host.
 
 ~~~go as go
 import (
+ "crypto/sha256"
+ "encoding/hex"
+ "path"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 )
+
+// RepoProof and PRProof use GitHub's numeric IDs, never a PR body or a login
+// supplied by the contractor. REST payloads are read by the owner's gh.
+func RepoProof(doc string) string {
+ var r struct { ID int64 `json:"id"`; Default string `json:"default_branch"`; Private bool `json:"private"` }
+ if json.Unmarshal([]byte(doc), &r)!=nil || r.ID<=0 || r.Default=="" || r.Private { return "" }
+ return fmt.Sprintf("%d|%s",r.ID,r.Default)
+}
+
+func PRProof(doc, repoIDText, authorIDText, numberText, base string) string {
+ repoID,_:=strconv.ParseInt(repoIDText,10,64); authorID,_:=strconv.ParseInt(authorIDText,10,64)
+ number,_:=strconv.ParseInt(numberText,10,64)
+ var p struct {
+  Number int64 `json:"number"`; State string `json:"state"`; Draft bool `json:"draft"`; Merged bool `json:"merged"`; MergeCommit string `json:"merge_commit_sha"`
+  MergedBy struct { ID int64 `json:"id"` } `json:"merged_by"`
+  User struct { ID int64 `json:"id"` } `json:"user"`
+  Head struct { SHA string `json:"sha"`; Repo struct { ID int64 `json:"id"`; Fork bool `json:"fork"`; Owner struct { ID int64 `json:"id"` } `json:"owner"` } `json:"repo"` } `json:"head"`
+  Base struct { Ref string `json:"ref"`; Repo struct { ID int64 `json:"id"` } `json:"repo"` } `json:"base"`
+ }
+ if json.Unmarshal([]byte(doc),&p)!=nil || p.Number!=number || p.User.ID!=authorID || p.Base.Ref!=base || p.Base.Repo.ID!=repoID || len(p.Head.SHA)!=40 { return "" }
+ if !p.Merged && (p.Head.Repo.ID<=0 || !p.Head.Repo.Fork || p.Head.Repo.Owner.ID!=authorID) {return ""}
+ if p.Merged && p.Head.Repo.ID!=0 && (!p.Head.Repo.Fork || p.Head.Repo.Owner.ID!=authorID) {return ""}
+ if p.Merged && (p.State!="closed" || p.MergedBy.ID<=0 || len(p.MergeCommit)!=40) {return ""}
+ if p.Merged { return fmt.Sprintf("MERGED|%d|%s|%s|%d",p.Head.Repo.ID,p.Head.SHA,p.MergeCommit,p.MergedBy.ID) }
+ if p.State!="open" || p.Draft { return "" }
+ return fmt.Sprintf("OPEN|%d|%s||",p.Head.Repo.ID,p.Head.SHA)
+}
+
+func PRBase(doc string) string {
+ var p struct { Base struct {Ref string `json:"ref"`} `json:"base"` }
+ if json.Unmarshal([]byte(doc),&p)!=nil {return ""}
+ return p.Base.Ref
+}
+
+func ForkName(doc string) string {
+ var p struct {Head struct {Repo struct {FullName string `json:"full_name"`} `json:"repo"`} `json:"head"`}
+ if json.Unmarshal([]byte(doc),&p)!=nil {return ""}
+ parts:=strings.Split(p.Head.Repo.FullName,"/")
+ if len(parts)!=2 || parts[0]=="" || parts[1]=="" {return ""}
+ return p.Head.Repo.FullName
+}
+
+func ForkProof(doc, repoIDText, forkIDText, authorIDText string) string {
+ repoID,_:=strconv.ParseInt(repoIDText,10,64); forkID,_:=strconv.ParseInt(forkIDText,10,64); authorID,_:=strconv.ParseInt(authorIDText,10,64)
+ var f struct { ID int64 `json:"id"`; Fork bool `json:"fork"`; Parent struct {ID int64 `json:"id"`} `json:"parent"`; Owner struct {ID int64 `json:"id"`} `json:"owner"` }
+ if json.Unmarshal([]byte(doc),&f)!=nil || f.ID!=forkID || !f.Fork || f.Parent.ID!=repoID || f.Owner.ID!=authorID {return ""}
+ return "valid"
+}
+
+func CheckProof(doc, expected, head string) string {
+ var response struct { Total int `json:"total_count"`; Runs []struct { Name string `json:"name"`; HeadSHA string `json:"head_sha"`; Status string `json:"status"`; Conclusion string `json:"conclusion"`; App struct { ID int64 `json:"id"` } `json:"app"` } `json:"check_runs"` }
+ if json.Unmarshal([]byte(doc),&response)!=nil || response.Total==0 || response.Total>100 || len(response.Runs)!=response.Total { return "no checks for exact SHA" }
+ needs:=strings.Split(expected,",")
+ if len(needs)==0 || strings.TrimSpace(expected)=="" { return "no required checks configured" }
+ for _,need:=range needs {
+  pair:=strings.Split(strings.TrimSpace(need),"@"); if len(pair)!=2 || pair[0]=="" { return "invalid required check source" }
+  id,err:=strconv.ParseInt(pair[1],10,64); if err!=nil || id<=0 { return "invalid required check source" }
+  count:=0
+  for _,run:=range response.Runs { if run.Name!=pair[0] {continue}; count++; if run.App.ID!=id {return pair[0]+" from another source"}; if run.HeadSHA!=head {return pair[0]+" for another SHA"}; if run.Status!="completed" || run.Conclusion!="success" {return pair[0]+" "+run.Status+"/"+run.Conclusion} }
+  if count!=1 {return pair[0]+" missing or duplicated"}
+ }
+ return "passed"
+}
+
+func RequiredChecksValid(expected string) string {
+ if strings.TrimSpace(expected)=="" {return ""}
+ for _,need:=range strings.Split(expected,",") {pair:=strings.Split(strings.TrimSpace(need),"@"); if len(pair)!=2 || pair[0]=="" {return ""}; id,err:=strconv.ParseInt(pair[1],10,64); if err!=nil || id<=0 {return ""}}
+ return "valid"
+}
+
+func StoryID(doc, prefix string) string {
+	var v struct{ Stories []struct{ Story string } }
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return ""
+	}
+	id := ""
+	for _, row := range v.Stories {
+		if row.Story == prefix || len(prefix) >= 6 && strings.HasPrefix(row.Story, prefix) {
+			if id != "" {
+				return ""
+			}
+			id = row.Story
+		}
+	}
+	return id
+}
+
+// These fields are fixed by the accepted contract. Exclude delivery history,
+// payment progress, email arguments and the spelling of the story prefix.
+func PaymentKey(doc, sprint, story string) string {
+	var v struct {
+		Sprint          int64
+		Owner           string
+		Bid, Onboarding json.RawMessage
+	}
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return ""
+	}
+	id, err := strconv.ParseInt(sprint, 10, 64)
+	if err != nil || (v.Sprint != 0 && v.Sprint != id) {
+		return ""
+	}
+	v.Sprint = id
+	if v.Sprint <= 0 || story == "" {
+		return ""
+	}
+	b, err := json.Marshal([]any{v.Sprint, v.Owner, story, v.Bid, v.Onboarding})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+func Closure(doc, repo, pr, author, base string) string {
+	var p struct {
+		Number int64
+		State  string
+		Merged *bool
+		User   struct{ ID int64 }
+		Base   struct {
+			Ref  string
+			Repo struct{ ID int64 }
+		}
+	}
+	if json.Unmarshal([]byte(doc), &p) != nil || p.State != "closed" || p.Merged == nil || p.Base.Ref == "" || fmt.Sprint(p.Number) != pr || fmt.Sprint(p.User.ID) != author || fmt.Sprint(p.Base.Repo.ID) != repo {
+		return ""
+	}
+	if !*p.Merged {
+		return "closed"
+	}
+	if p.Base.Ref != base {
+		return "merged-elsewhere"
+	}
+	return ""
+}
+
+func Comparison(base, head string) string {
+	for _, id := range []string{base, head} {
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 40 {
+			return ""
+		}
+	}
+	return base + "..." + head
+}
+
+func FileList(doc string) string {
+	var comparison struct{ Files json.RawMessage }
+	if json.Unmarshal([]byte(doc), &comparison) != nil {
+		return ""
+	}
+	var files []struct {
+		Filename string `json:"filename"`
+		Previous string `json:"previous_filename"`
+	}
+	if json.Unmarshal(comparison.Files, &files) != nil || len(files) == 0 || len(files) > 100 {
+		return ""
+	}
+	lines := []string{}
+	for _, f := range files {
+		if f.Filename == "" {
+			return ""
+		}
+		mark := ""
+		for _, name := range []string{f.Filename, f.Previous} {
+			lower := strings.ToLower(name)
+			switch path.Base(lower) {
+			case "makefile", "conftest.py", "action.yml", "action.yaml", "setup.py", "package.json", "build.rs", "dockerfile":
+				mark = " [workflow/script/build/package/test]"
+			}
+			if strings.HasPrefix(lower, ".github/") ||
+				strings.HasPrefix(lower, ".circleci/") ||
+				strings.Contains(lower, "workflow") ||
+				strings.Contains(lower, "/scripts/") ||
+				strings.HasPrefix(lower, "scripts/") ||
+				strings.Contains(lower, "/test") ||
+				strings.HasPrefix(lower, "test") ||
+				strings.Contains(lower, "_test.") ||
+				strings.Contains(lower, "/build") ||
+				strings.HasPrefix(lower, "build") ||
+				strings.Contains(lower, "package") ||
+				strings.HasPrefix(lower, "makefile") ||
+				strings.HasSuffix(lower, ".sh") ||
+				strings.HasSuffix(lower, ".bsh") ||
+				strings.HasSuffix(lower, "dockerfile") ||
+				strings.HasSuffix(lower, "go.mod") ||
+				strings.HasSuffix(lower, "go.sum") ||
+				strings.HasSuffix(lower, "cargo.toml") ||
+				strings.HasSuffix(lower, "pyproject.toml") ||
+				strings.HasSuffix(lower, "requirements.txt") ||
+				strings.HasSuffix(lower, "pom.xml") ||
+				strings.HasSuffix(lower, "build.gradle") ||
+				strings.HasSuffix(lower, "cmakelists.txt") ||
+				strings.HasSuffix(lower, ".bzl") {
+				mark = " [workflow/script/build/package/test]"
+			}
+		}
+		line := strconv.QuoteToASCII(f.Filename)
+		if f.Previous != "" {
+			line += " (renamed from " + strconv.QuoteToASCII(f.Previous) + ")"
+		}
+		lines = append(lines, line+mark)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func PermissionProof(doc string) string {
+ var p struct { Permission string `json:"permission"`; Role string `json:"role_name"` }
+ if json.Unmarshal([]byte(doc),&p)!=nil {return ""}
+ if p.Permission!="read" && p.Permission!="none" {return ""}
+ if p.Role!="" && p.Role!="read" && p.Role!="none" && p.Role!="triage" {return ""}
+ return "valid"
+}
+
+func MergeProof(doc, head string) string {
+ var c struct { SHA string `json:"sha"`; Parents []struct { SHA string `json:"sha"` } `json:"parents"` }
+ if json.Unmarshal([]byte(doc),&c)!=nil || len(c.Parents)!=2 || len(c.SHA)!=40 {return ""}
+ for _,p:=range c.Parents {if p.SHA==head {return c.SHA}}
+ return ""
+}
+
+func LastDelivery(doc, story string) string {
+	var v struct {
+		Deliveries []struct {
+			Story        string `json:"story"`
+			BaseSHA      string `json:"base_sha"`
+			State        string `json:"state"`
+			Base         string `json:"base"`
+			HeadSHA      string `json:"head_sha"`
+			CheckResult  string `json:"check_result"`
+			MergeCommit  string `json:"merge_commit"`
+			PR           int64  `json:"pr"`
+			RepositoryID int64  `json:"repository_id"`
+			ForkID       int64  `json:"fork_id"`
+			AuthorID     int64  `json:"author_id"`
+		} `json:"deliveries"`
+	}
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return ""
+	}
+	for i := len(v.Deliveries) - 1; i >= 0; i-- {
+		r := v.Deliveries[i]
+		if r.Story == story {
+			return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%s|%s|%s|%s", r.State, r.HeadSHA, r.PR, r.ForkID, r.RepositoryID, r.AuthorID, r.Base, r.CheckResult, r.MergeCommit, r.BaseSHA)
+		}
+	}
+	return ""
+}
 
 // Get reads a dotted path (a.b.c) from a JSON document as text.
 func Get(doc, path string) string {
@@ -208,7 +469,7 @@ fail() { printf 'paid-work: %s\n' "$1" >&2; exit "${2:-1}"; }
 door=${PAID_WORK_BASHY:-bashy}
 home=${BASHY_HOME:-$HOME/.bashy}
 jobs="$home/paid-work/jobs"
-usage='Usage: bashy paid-work job create|show|list|update|delete|post|bids|screen|award|onboard|approve|pay ... | work find|apply|accept|claim|submit|status|claim-pay ... | review SPRINT STORY TEXT. Run bashy skill show paid-work.'
+usage='Usage: bashy paid-work job create|show|list|update|delete|post|bids|screen|award|onboard|check|abandon|rebind|approve|pay ... | work find|apply|accept|claim|submit|status|claim-pay ... | review SPRINT STORY TEXT. Run bashy skill show paid-work.'
 run() { [ -n "$dry" ] && { printf 'would run: %s\n' "$door $*" >&2; return 0; }; "$door" "$@"; }
 need() { [ -n "$2" ] || fail "Give $1. $usage" 2; }
 load_job() {
@@ -234,7 +495,7 @@ case "${1:-}" in
     *) fail "$usage" 2 ;;
 esac
 sourcefile= packfile=
-account= deadline= checks= repository= github= consent=
+account= deadline= checks= repository= github= consent= reviewed= late_ok= reason= pr= repo_id= contractor_id= actor_id= base= fork_id= head= merge_sha=
 role=$1; shift
 verb=${1:-}
 [ "$role" = review ] || shift || true
@@ -244,11 +505,12 @@ dry= min= max= app= team= summary= circle=work-apps venue= title= bidder= email=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --consent) consent=1; shift ;;
-        --account|--deadline|--checks|--repository|--github)
+        --account|--deadline|--checks|--repository|--github|--reviewed|--late-ok|--reason|--pr)
             [ "$#" -ge 2 ] || fail "Give $1 a value." 2
             case "$1" in
                 --account) account=$2 ;; --deadline) deadline=$2 ;; --checks) checks=$2 ;;
-                --repository) repository=$2 ;; --github) github=$2 ;;
+                --repository) repository=$2 ;; --github) github=$2 ;; --reviewed) reviewed=$2 ;; --late-ok) late_ok=$2 ;; --reason) reason=$2 ;;
+                --pr) pr=$2 ;;
             esac
             shift 2 ;;
         --dry-run) dry=1; shift ;;
@@ -303,6 +565,60 @@ owner_check() {
     expected := go.Get(view, "onboarding.customer")
     members_ready
     [ "$customer" = "$expected" ] || fail "Switch back to the customer account for sprint $sprint." 1
+}
+github_job() {
+    [ -n "$repository" ] || fail "No approved repository for this job." 2
+    approved_repo_id := go.Get(view, "onboarding.repository_id")
+    approved_contractor_id := go.Get(view, "onboarding.github_id")
+    [ -n "$approved_repo_id" ] && [ -n "$approved_contractor_id" ] || fail "Job lacks pinned GitHub IDs; complete onboarding again." 1
+    repo_doc=$("$door" gh api "repos/$repository") || fail "GitHub unavailable; run paid-work job check $sprint $story --pr $pr." 1
+    repo_proof := go.RepoProof(repo_doc)
+    [ -n "$repo_proof" ] || fail "Approved repository is not public or has no default branch." 1
+    repo_id=${repo_proof%%|*}; base=${repo_proof#*|}
+    user_doc=$("$door" gh api user) || fail "GitHub unavailable; run paid-work job check $sprint $story --pr $pr." 1
+    read_actor_id := go.Get(user_doc, "id")
+    actor_id="$read_actor_id"
+    contractor_doc=$("$door" gh api "users/$github") || fail "Cannot resolve the approved contractor on GitHub." 1
+    read_contractor_id := go.Get(contractor_doc, "id")
+    contractor_id="$read_contractor_id"
+    [ "$repo_id" = "$approved_repo_id" ] && [ "$contractor_id" = "$approved_contractor_id" ] || fail "Approved GitHub repository or account ID changed; owner review required." 1
+    [ -n "$actor_id" ] && [ -n "$contractor_id" ] && [ "$actor_id" != "$contractor_id" ] || fail "The contractor's GitHub account cannot run job check or approve." 1
+    permission_doc=$("$door" gh api "repos/$repository/collaborators/$github/permission") || fail "Cannot read contractor repository permission; refuse approval." 1
+    permission_ok := go.PermissionProof(permission_doc)
+    [ "$permission_ok" = valid ] || fail "Contractor has write access or higher, or permission is unknown; refuse approval." 1
+}
+github_pr() {
+    pr_doc=$("$door" gh api "repos/$repository/pulls/$pr") || fail "GitHub unavailable; run paid-work job check $sprint $story --pr $pr." 1
+    pr_proof := go.PRProof(pr_doc, repo_id, contractor_id, pr, base)
+    if [ -z "$pr_proof" ]; then
+        actual_base := go.PRBase(pr_doc)
+        [ "$actual_base" = "$base" ] || fail "PR targets branch $actual_base instead of default branch $base; no acceptance or payment." 1
+        fail "PR is draft, closed, or has the wrong author or fork; run paid-work job check after correction." 1
+    fi
+    pr_state=${pr_proof%%|*}; tail=${pr_proof#*|}; fork_id=${tail%%|*}; tail=${tail#*|}; head=${tail%%|*}; tail=${tail#*|}; merge_sha=${tail%%|*}; merged_by=${tail#*|}
+    [ "$pr_state" != MERGED ] || [ "$merged_by" = "$actor_id" ] || fail "Merged by another GitHub account; owner review required." 1
+    [ "$pr_state" = MERGED ] && return 0
+    fork_name := go.ForkName(pr_doc)
+    [ -n "$fork_name" ] || fail "PR has no readable fork name." 1
+    fork_doc=$("$door" gh api "repos/$fork_name") || fail "Cannot verify the approved fork on GitHub." 1
+    fork_proof := go.ForkProof(fork_doc, repo_id, fork_id, contractor_id)
+    [ "$fork_proof" = valid ] || fail "PR does not come from the approved contractor's fork." 1
+}
+resolve_story() {
+    full_id := go.StoryID(view, story)
+    [ -n "$full_id" ] || fail "Missing or ambiguous ledger story. Give the full story ID." 2
+    story=$full_id
+}
+read_delivery() {
+    state=${1%%|*}; tail=${1#*|}; checked_head=${tail%%|*}; tail=${tail#*|}; pr=${tail%%|*}; tail=${tail#*|}; checked_fork=${tail%%|*}; tail=${tail#*|}; checked_repo=${tail%%|*}; tail=${tail#*|}; checked_author=${tail%%|*}; tail=${tail#*|}; checked_base=${tail%%|*}; tail=${tail#*|}; checked_result=${tail%%|*}; tail=${tail#*|}; recorded_merge=${tail%%|*}; checked_base_sha=${tail#*|}
+}
+review_files() {
+    comparison := go.Comparison(checked_base_sha, checked_head)
+    [ -n "$comparison" ] || fail "Missing comparison commits. Run job check again." 1
+    files_doc=$("$door" gh api "repos/$repository/compare/$comparison") || fail "GitHub comparison unavailable." 1
+    file_list := go.FileList(files_doc)
+    [ -n "$file_list" ] || fail "Cannot verify changed files (limit 100)." 1
+    printf 'https://github.com/%s/pull/%s\nReview aid only. Please read the commit on GitHub: https://github.com/%s/commit/%s\n%s\n' "$repository" "$pr" "$repository" "$checked_head" "$file_list"
 }
 worker_check() {
     view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
@@ -471,23 +787,174 @@ case "$role $verb" in
         repo_view=$("$door" gh repo view "$repository" --json visibility) || fail "Check the repository with bashy gh repo view $repository --json visibility." 1
         visibility := go.Get(repo_view, "visibility")
         [ "$visibility" = PUBLIC ] || fail "Only public repositories are supported; choose a public repository." 2
-        set -- "$@" --repository "$repository" --github "$github"
+        check_spec := go.RequiredChecksValid(checks)
+        [ "$check_spec" = valid ] || fail "For a repository, --checks must be comma separated name@app-id entries." 2
+        repo_doc=$("$door" gh api "repos/$repository") || fail "Cannot pin the public repository's GitHub ID." 1
+        read_repo_id := go.Get(repo_doc, "id")
+        repo_id="$read_repo_id"
+        contractor_doc=$("$door" gh api "users/$github") || fail "Cannot pin the approved contractor's GitHub ID." 1
+        read_contractor_id := go.Get(contractor_doc, "id")
+        contractor_id="$read_contractor_id"
+        [ -n "$repo_id" ] && [ -n "$contractor_id" ] || fail "GitHub returned no repository or contractor ID." 1
+        permission_doc=$("$door" gh api "repos/$repository/collaborators/$github/permission") || fail "Cannot read contractor repository permission; refuse onboarding." 1
+        permission_ok := go.PermissionProof(permission_doc)
+        [ "$permission_ok" = valid ] || fail "Contractor has write access or higher, or permission is unknown; refuse onboarding." 1
+        set -- "$@" --repository "$repository" --github "$github" --repository-id "$repo_id" --github-id "$contractor_id"
     fi
     run "$@" || fail "Check the winning bid and agreed terms with bashy sprint budget show $sprint." 1
     [ -n "$dry" ] || save_job
     run shape scope set shape --app "$job_app" --circle "$job_circle" || fail "Check the app and retry job onboard." 1
     ;;
-"job approve")
-    need SPRINT "$sprint"; need STORY "$story"; need --candidate "$candidate"; load_job "$sprint"
+"job abandon")
+    [ -z "$dry" ] || fail "abandon records an owner decision; --dry-run is unavailable." 2
+    need SPRINT "$sprint"; need STORY "$story"; need --reason "$reason"; load_job "$sprint"
     view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
     owner_check
-    printf 'paid-work: owner must compare the pull request and its commit with the submitted proposal by hand before approval.\n' >&2
-    run shape approve "$job_app" "$candidate" --json >/dev/null || fail "The change was not approved (see above). Verify it first: bashy shape verify $job_app $candidate." 1
-    run sprint accept "$sprint" "$story" -m "owner approved shaped change $candidate on $job_app" || fail "The story was not accepted (see above)." 1
+    read_repository := go.Get(view, "onboarding.repository")
+    repository="$read_repository"
+    read_github := go.Get(view, "onboarding.github")
+    github="$read_github"
+    resolve_story
+    latest := go.LastDelivery(view, story)
+    read_delivery "$latest"
+    [ "$state" = intent ] || fail "Only a pending merge intent can be abandoned." 1
+    github_job
+    [ "$repo_id" = "$checked_repo" ] && [ "$base" = "$checked_base" ] || fail "Repository or default branch changed." 1
+    closed_doc=$("$door" gh api "repos/$repository/pulls/$pr") || fail "Cannot confirm closure on GitHub." 1
+    disposition := go.Closure(closed_doc, checked_repo, pr, checked_author, checked_base)
+    [ -n "$disposition" ] || fail "GitHub must confirm closure without merge or a merge into another branch." 1
+    run sprint budget delivery abandon "$sprint" "$story" --repo-id "$checked_repo" --base "$checked_base" --pr "$pr" --head "$checked_head" --reason "$reason" --github-pr "$closed_doc" --json >/dev/null || fail "Cannot abandon this intent." 1
+    printf 'Intent abandoned without acceptance or payment. Use job rebind with another PR.\n'
+    ;;
+"job rebind")
+    [ -z "$dry" ] || fail "rebind records an owner decision; --dry-run is unavailable." 2
+    need SPRINT "$sprint"; need STORY "$story"; need --pr "$pr"; need --reason "$reason"; load_job "$sprint"
+    view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
+    owner_check
+    read_repository := go.Get(view, "onboarding.repository")
+    repository="$read_repository"
+    read_github := go.Get(view, "onboarding.github")
+    github="$read_github"
+    github_job
+    github_pr
+    [ "$pr_state" = OPEN ] || fail "Only an open PR can be rebound." 1
+    run sprint budget delivery rebind "$sprint" "$story" --pr "$pr" --reason "$reason" --json >/dev/null || fail "Rebind requires an existing delivery before intent and an unused PR." 1
+    printf 'PR rebound; run paid-work job check %s %s --pr %s\n' "$sprint" "$story" "$pr"
+    ;;
+"job check")
+    [ -z "$dry" ] || fail "job check records an owner receipt; --dry-run is unavailable." 2
+    need SPRINT "$sprint"; need STORY "$story"; need --pr "$pr"; load_job "$sprint"
+    view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
+    owner_check
+    read_repository := go.Get(view, "onboarding.repository")
+    repository="$read_repository"
+    read_github := go.Get(view, "onboarding.github")
+    github="$read_github"
+    read_required := go.Get(view, "onboarding.checks")
+    required="$read_required"
+    github_job
+    github_pr
+    [ "$pr_state" = OPEN ] || fail "PR is already merged; owner review required." 1
+    checked_head=$head
+    observed_base := go.Get(pr_doc, "base.sha")
+    checked_base_sha=$observed_base
+    set -- sprint budget delivery observe "$sprint" "$story" --repo-id "$repo_id" --pr "$pr" --author-id "$contractor_id" --fork-id "$fork_id" --base "$base" --base-sha "$checked_base_sha" --head "$head" --json
+    [ -z "$late_ok" ] || set -- "$@" --late-ok "$late_ok"
+    run "$@" >/dev/null || fail "Could not record the PR head before checks; a late first observation needs --late-ok REASON." 1
+    review_files
+    checks_doc=$("$door" gh api "repos/$repository/commits/$head/check-runs?per_page=100") || fail "GitHub checks unavailable; the head is recorded but not passed." 1
+    check_result := go.CheckProof(checks_doc, required, head)
+    github_pr
+    [ "$pr_state" = OPEN ] && [ "$head" = "$checked_head" ] || fail "PR changed during check; nothing recorded as passed." 1
+    if [ "$check_result" = passed ]; then
+        run sprint budget delivery checks "$sprint" "$story" --head "$head" --result passed --detail "required GitHub checks passed" --json >/dev/null || fail "Could not record passing checks." 1
+        printf 'PR %s head %s: required checks passed; owner must review every changed file\n' "$pr" "$head"
+    else
+        run sprint budget delivery checks "$sprint" "$story" --head "$head" --result failed --detail "$check_result" --json >/dev/null || fail "Could not record failing checks." 1
+        fail "PR $pr head $head: $check_result; run paid-work job check again." 1
+    fi
+    ;;
+"job approve")
+    [ -z "$dry" ] || fail "job approve records merge intent; --dry-run is unavailable." 2
+    need SPRINT "$sprint"; need STORY "$story"; load_job "$sprint"
+    view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
+    owner_check
+    read_repository := go.Get(view, "onboarding.repository")
+    repository="$read_repository"
+    read_github := go.Get(view, "onboarding.github")
+    github="$read_github"
+    if [ -z "$repository" ]; then
+        need --candidate "$candidate"
+        run sprint accept "$sprint" "$story" -m "owner reviewed candidate $candidate" || fail "Could not accept candidate $candidate." 1
+        exit 0
+    fi
+    resolve_story
+    latest := go.LastDelivery(view, story)
+    [ -n "$latest" ] || fail "No owner-held delivery; run paid-work job check $sprint $story --pr N." 1
+    read_delivery "$latest"
+    [ "$state" != abandoned ] || fail "Abandoned intent. Use job rebind with another PR." 1
+    [ "$checked_result" = passed ] || fail "Latest attempt has not passed; run paid-work job check $sprint $story --pr $pr." 1
+    if [ "$reviewed" != "$checked_head" ]; then
+        review_files
+        fail "Approve needs --reviewed with the exact checked head SHA after owner review. If another head was merged, inspect and revert any unreviewed changes on GitHub." 1
+    fi
+    read_required := go.Get(view, "onboarding.checks")
+    required="$read_required"
+    owner := go.Get(view, "owner")
+    github_job
+    [ "$repo_id" = "$checked_repo" ] && [ "$contractor_id" = "$checked_author" ] && [ "$base" = "$checked_base" ] || fail "Repository, base or contractor identity changed; owner review required." 1
+    github_pr
+    if [ "$pr_state" = MERGED ] && [ "$head" != "$checked_head" ]; then
+        fail "Merged head differs from the checked commit. Inspect and revert the unreviewed change on GitHub and submit a new PR for review. No acceptance or payment." 1
+    fi
+    { [ "$fork_id" = "$checked_fork" ] || { [ "$pr_state" = MERGED ] && [ "$fork_id" = 0 ]; }; } && [ "$head" = "$checked_head" ] || fail "PR changed after check; run paid-work job check $sprint $story --pr $pr." 1
+    initial_state=$pr_state
+    if [ "$pr_state" = OPEN ] || [ "$state" = checked ]; then
+        checks_doc=$("$door" gh api "repos/$repository/commits/$head/check-runs?per_page=100") || fail "GitHub checks unavailable before intent." 1
+        check_result := go.CheckProof(checks_doc, required, head)
+        [ "$check_result" = passed ] || fail "Required checks changed before intent: $check_result." 1
+        review_files
+        github_pr
+        [ "$pr_state" = "$initial_state" ] && [ "$head" = "$checked_head" ] && [ "$base" = "$checked_base" ] || fail "PR changed before intent; no merge attempted." 1
+        run sprint budget delivery preflight "$sprint" "$story" --head "$head" --json >/dev/null || fail "Sprint accept preflight failed; no merge attempted." 1
+    fi
+    if [ "$pr_state" = MERGED ]; then
+        [ "$state" = intent ] || [ "$state" = merged ] || [ "$state" = accepted ] || [ "$state" = checked ] || fail "Merged without owner intent; owner review required." 1
+    else
+        [ "$state" = checked ] || [ "$state" = intent ] || fail "Approval already in progress; inspect the PR and retry after reconciliation." 1
+        if [ "$state" = checked ]; then
+            run sprint budget delivery intent "$sprint" "$story" --head "$head" --reviewed "$reviewed" --reviewer "$owner" --json >/dev/null || fail "Could not record owner review and intent." 1
+        fi
+        run gh api -X PUT "repos/$repository/pulls/$pr/merge" -f "sha=$head" -f merge_method=merge >/dev/null
+        # The reply can be lost; only the new GitHub read determines success.
+        github_pr
+        [ "$pr_state" = MERGED ] || fail "Merge unconfirmed; inspect the PR. Intent remains recorded." 1
+    fi
+    [ "$head" = "$checked_head" ] && { [ "$fork_id" = "$checked_fork" ] || [ "$fork_id" = 0 ]; } || fail "Merge changed after review. Inspect the PR and revert any unreviewed changes on GitHub." 1
+    commit_doc=$("$door" gh api "repos/$repository/git/commits/$merge_sha") || fail "Merge commit unavailable; owner review required." 1
+    verified_merge := go.MergeProof(commit_doc, head)
+    [ -n "$verified_merge" ] && [ "$verified_merge" = "$merge_sha" ] || fail "Merge commit does not contain the checked head as a parent; owner review required." 1
+    if [ "$initial_state" = MERGED ] && [ "$state" = checked ]; then
+        merged_at := go.Get(pr_doc, "merged_at")
+        [ -n "$merged_at" ] || fail "GitHub did not report the merge time." 1
+        run sprint budget delivery outside "$sprint" "$story" --pr "$pr" --head "$head" --reviewed "$reviewed" --reviewer "$owner" --merge-commit "$merge_sha" --merged-by "$merged_by" --merged-at "$merged_at" --json >/dev/null || fail "Cannot record external merge." 1
+    elif [ "$state" = intent ] || [ "$state" = checked ]; then
+        run sprint budget delivery merged "$sprint" "$story" --head "$head" --merge-commit "$merge_sha" --json >/dev/null || fail "Could not record the verified merge." 1
+    fi
+    accepted_line := go.Story(view, story)
+    accepted_rest=${accepted_line#*|}; story_status=${accepted_rest%%|*}
+    if [ "$story_status" != done ]; then
+        run sprint accept "$sprint" "$story" -m "verified PR $pr merge $merge_sha" || fail "Merge recorded; complete sprint accept for this story." 1
+    fi
+    if [ "$state" != accepted ]; then
+        run sprint budget delivery accepted "$sprint" "$story" --head "$head" --json >/dev/null || fail "Story accepted; record the accepted time." 1
+    fi
+    printf 'PR %s merged at %s; story accepted\n' "$pr" "$merge_sha"
     ;;
 "job pay")
     need SPRINT "$sprint"; need STORY "$story"
     view=$("$door" sprint budget show "$sprint" --json) || fail "Could not read the budget of sprint $sprint." 1
+    resolve_story
     v := go.Get(view, "bid.venue")
     line := go.Story(view, story)
     [ -n "$line" ] || fail "Story $story cannot be paid (see above)." 2
@@ -495,17 +962,48 @@ case "$role $verb" in
     rest=${line#*|}
     status=${rest%%|*}
     who=${rest#*|}
-    [ "$status" = done ] || fail "Story $story is $status; it is paid after the owner approves: bashy paid-work job approve $sprint $story --candidate ID." 2
+    read_repository := go.Get(view, "onboarding.repository")
+    repository="$read_repository"
+    if [ "$status" != done ]; then
+        [ -z "$repository" ] || fail "Story $story is $status; run paid-work job check $sprint $story --pr N before payment." 2
+        fail "Story $story is $status; it is paid after the owner approves: bashy paid-work job approve $sprint $story --candidate ID." 2
+    fi
     owner_check
+    read_latest := go.LastDelivery(view, story)
+    latest="$read_latest"
+    if [ -n "$repository" ]; then
+        [ "${latest%%|*}" = accepted ] || fail "No verified merged delivery; run paid-work job check $sprint $story --pr N before payment." 1
+        read_delivery "$latest"
+        read_github := go.Get(view, "onboarding.github")
+        github="$read_github"
+        github_job
+        [ "$repo_id" = "$checked_repo" ] && [ "$base" = "$checked_base" ] || fail "Repository default branch changed; no payment." 1
+        github_pr
+        [ "$pr_state" = MERGED ] && [ "$head" = "$checked_head" ] && [ "$merge_sha" = "$recorded_merge" ] && { [ "$fork_id" = "$checked_fork" ] || [ "$fork_id" = 0 ]; } || fail "GitHub merge differs from the accepted delivery; no payment." 1
+        commit_doc=$("$door" gh api "repos/$repository/git/commits/$merge_sha") || fail "Merge commit unavailable; no payment." 1
+        verified_merge := go.MergeProof(commit_doc, head)
+        [ "$verified_merge" = "$recorded_merge" ] || fail "Merge parent differs from accepted head; no payment." 1
+    fi
     payvenue=$v
     if [ "$v" = directory ]; then
         payvenue=paypal
         [ "$contracted" != true ] || [ "$email" = "$job_email" ] || fail "Pay the selected circle member with --email." 2
     fi
     run sprint budget paid "$sprint" "$story" --venue "$payvenue" --dry-run >/dev/null || fail "Have the owner verify acceptance with bashy sprint budget show $sprint." 1
+    payment_key := go.PaymentKey(view, sprint, story)
+    [ -n "$payment_key" ] || fail "Missing contract payment key." 1
+    # Atomic reservation survives lost replies and ledger failures. Only the
+    # explicit pre-send approval-pending response permits an automatic retry.
+    guard="$home/paid-work/payments/$payment_key"
+    case "$v" in
+        directory) need --email "$email" ;;
+        freelancer) need --milestone "$milestone" ;;
+    esac
+    if [ -z "$dry" ] && { [ "$v" = directory ] || [ "$v" = freelancer ]; }; then
+        mkdir -p "$home/paid-work/payments" && mkdir "$guard" 2>/dev/null || fail "Cannot reserve payment or earlier outcome unknown. Refusing to resend. Check the service and reconcile the ledger first." 1
+    fi
     case "$v" in
         freelancer)
-            need --milestone "$milestone"
             set -- freelancer milestone release "$milestone" --amount "$price" --payee "$who"
             if [ "$contracted" = true ]; then
                 set -- "$@" --project "$job_project" --bidder-id "$job_bidderid" --bid "$job_bid" --workflow-compatible
@@ -513,8 +1011,7 @@ case "$role $verb" in
             out=$(run "$@"); rc=$?
             pvenue=freelancer pref=$milestone ;;
         directory)
-            need --email "$email"
-            out=$(run paypal payout --to "$email" --amount "$price" --ref "story $story"); rc=$?
+            out=$(run paypal payout --to "$email" --amount "$price" --ref "story $story" --payment-key "$payment_key"); rc=$?
             pvenue=paypal pref= ;;
         *)
             need --ref "$ref"
@@ -522,11 +1019,16 @@ case "$role $verb" in
             pvenue=$v pref=$ref ;;
     esac
     printf '%s\n' "$out"
-    [ "$rc" -eq 0 ] || exit "$rc"
     st := go.Get(out, "status")
-    case "$st" in sent|already-sent|confirmed) ;; *) fail "The payment did not go out ($st); nothing is recorded." 1 ;; esac
+    if [ "$rc" -eq 6 ] && [ "$st" = pending ]; then
+        rmdir "$guard" || fail "Could not release pending payment reservation." 1
+        exit 6
+    fi
+    [ "$rc" -eq 0 ] || fail "Payment outcome unknown. Check the service and reconcile before retrying." 1
+    case "$st" in sent|already-sent|confirmed) ;; *) fail "Payment outcome unknown. Check the service and reconcile before retrying." 1 ;; esac
     if [ "$pvenue" = paypal ]; then
         batch := go.Get(out, "result.batch_header.payout_batch_id")
+        [ -n "$batch" ] || fail "Missing PayPal receipt. Check the service and reconcile the ledger." 1
         pref=$batch
     fi
     run sprint budget paid "$sprint" "$story" --venue "$pvenue" --ref "${pref:-$story}" --json || fail "Paid on $pvenue, but the ledger was not updated; rerun bashy sprint budget paid $sprint $story --venue $pvenue --ref ${pref:-REF}." 1

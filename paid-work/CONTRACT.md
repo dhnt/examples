@@ -8,4 +8,35 @@
 6. The pull request head must match the submitted revision, target the approved repository's default branch, and be open or merged. A changed head, wrong base, or closed pull request is not delivered.
 7. Part A onboarding and submission cover public repositories only. A private repository cannot be forked by a contractor without the read access planned for part B; this part makes no private repository grants.
 
-Open for part B: `job approve` does not re-read the pull request or tie the approved commit to the submitted proposal. Until that is fixed, the owner compares the pull request and commit with the submitted proposal by hand before approval.
+## Part B1: one public repository, one pull request
+
+8. The owner runs `paid-work job check SPRINT STORY --pr N`. It reads GitHub itself, requires an open ready PR from the approved account and fork to the current default branch, and records the head before reading changed files and checks. It prints the PR link and every changed file; workflow, script, build, package and test paths are marked, including the old name of a rename. It reads the PR again after both reads and records passed only for the same head and base.
+9. Required checks are comma separated `name@app-id` entries. Each must be present exactly once on the head from that App ID and complete successfully. A green check never substitutes for reading every changed file. `job approve` requires `--reviewed SHA` for the exact head, repeats files and checks immediately before owner intent, and the ledger records that SHA and reviewer. Missing review prints the link and list again and stops.
+10. One repository ID and PR number, and one merge commit, serve one story across this host's sprints. The owner can `job rebind SPRINT STORY --pr N --reason TEXT` before intent. An initial observation after the deadline needs recorded `--late-ok REASON`. All conditions needed by `sprint accept` are preflighted before intent and again under its lock.
+11. Approval records intent, calls GitHub's merge endpoint with the exact head SHA, then confirms the merged PR still targets the default branch and its merge commit has that head as a parent. An open PR with recorded intent can be retried. A deleted fork does not block recovery because its numeric ID was recorded. The endpoint has no base branch precondition: a concurrent retarget may merge elsewhere; the owner is told the actual branch and acceptance and payment stop.
+12. Before payment the owner reads GitHub again and checks merged state, default branch, commit and parent. A program running as the owner's own system user can write the local ledger; contractor agents never run there. Repository jobs cannot use direct acceptance or payment overrides without the verified record. Non-repository jobs keep `job approve --candidate ID`.
+13. See [README.md](README.md) for the GitHub settings the owner must apply. This part supports one PR on one public repository; offers, a job sheet, `work start`, several repositories and local check execution are outside the contract.
+
+## Part B2: public workspace start
+
+10. A signed-in, onboarded contractor starts a public job from a clean HOME with no questions: reuse or create a verified fork, clone or continue an identified checkout, set the shape remotes needed by submit, load the sprint, check tools, claim the story and print the folder and brief. Opening an agent is optional.
+11. Missing sign-in or acceptance stops before any change and names the single missing step. Circle membership by itself grants no repository access.
+12. A restart after each step continues without replacing or resetting existing work. An unrelated folder is refused. Submission from the resulting folder needs no further setup.
+
+Integration finding: there is no `sprint load` command. `sprint show` can derive a local card from a checkout, but that card has no approved repository, GitHub login, account or consent: `sprint budget onboard` stores those on the owner's host card. A clean contractor HOME therefore cannot validate acceptance or learn the approved repository before forking. B2 stops before implementation until bashy supplies a contractor-readable, owner-authoritative job record.
+
+## First test
+
+1. Use a public repository with one branch.
+2. Contract for one story.
+3. Choose a small amount.
+4. Read the entire PR on GitHub, including the checks.
+5. Approve with `job approve SPRINT STORY --reviewed SHA` using the exact commit you read.
+
+## Recovery and review
+
+- Resolve a unique full ledger story ID before any payment. The PayPal batch key binds the contract, story and terms. After an uncertain send or missing ledger receipt, refuse a second send and reconcile with the service.
+- Compare the observed base and head commits. Escape both rename paths and flag common build, test and workflow names as review aids.
+- A browser merge by the owner before intent needs the checked and reviewed head, the approved default branch, fresh checks, acceptance preflight and merge parent proof. Record the external merger and timestamp.
+- A repeated observation can record a late reason for that same head.
+- Only the owner can abandon an intent with a reason after GitHub confirms closure without merge or a merge elsewhere. This permits rebind and never authorizes payment.

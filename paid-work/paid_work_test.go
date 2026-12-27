@@ -80,6 +80,8 @@ type rig struct {
 	door, log string
 	budget    string
 	pending   string
+	state     string
+	scenario  string
 }
 
 func newRig(t *testing.T) *rig {
@@ -115,13 +117,15 @@ func (r *rig) run(args ...string) (string, int) {
 		"FAKE_LOG=" + r.log,
 		"FAKE_BUDGET=" + r.budget,
 		"FAKE_PENDING=" + r.pending,
+		"FAKE_STATE=" + r.state,
+		"FAKE_SCENARIO=" + r.scenario,
 	}
 	// Use the caller's Go caches while the Bash# runner uses a fresh home.
 	cache, err := exec.Command("go", "env", "GOCACHE").Output()
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd.Env = append(cmd.Env, "GOCACHE="+strings.TrimSpace(string(cache)))
+	cmd.Env = append(cmd.Env, "GOCACHE="+strings.TrimSpace(string(cache)), "BASHY_ADAPTER_CACHE="+filepath.Join(buildDir, "adapters"))
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -152,7 +156,7 @@ func TestPaidWorkPaysByVenue(t *testing.T) {
 	const (
 		show    = "sprint\tbudget\tshow\t926\t--json"
 		release = "freelancer\tmilestone\trelease\t31\t--amount\t300.00\t--payee\tPat Lee"
-		payout  = "paypal\tpayout\t--to\tpat@example.test\t--amount\t300.00\t--ref\tstory abcdef123456"
+		payout  = "paypal\tpayout\t--to\tpat@example.test\t--amount\t300.00\t--ref\tstory abcdef123456\t--payment-key\t19c5d57ec3cb8822cb98a71811b304ca83a20d744795938fb06597c31322a564"
 		paid    = "sprint\tbudget\tpaid\t926\tabcdef123456\t--venue\t"
 	)
 	for _, tt := range []struct {
@@ -179,7 +183,7 @@ func TestPaidWorkPaysByVenue(t *testing.T) {
 			if tt.pending {
 				r.pending = "1"
 			}
-			out, code := r.run(append([]string{"job", "pay", "926", "abcdef123456"}, tt.flags...)...)
+			out, code := r.run(append([]string{"job", "pay", "926", "abcdef"}, tt.flags...)...)
 			if code != tt.code || !strings.Contains(out, tt.message) {
 				t.Fatalf("pay exited %d (want %d), output %q (want %q)", code, tt.code, out, tt.message)
 			}

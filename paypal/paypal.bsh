@@ -13,9 +13,9 @@ A payout first prints `"status":"pending"` (exit 6) with the approval key and
 raises `bashy approve request --kind decision --risk money` titled with the
 amount and the payee. The owner, or the owner's delegate allowed the `money`
 tag, answers it; the agent reruns the same command and the payout is sent.
-The approval is keyed on the SHA-256 of the exact payout and that digest is
-also PayPal's `sender_batch_id`, so PayPal itself refuses a duplicate; a
-receipt under `$BASHY_HOME/paypal/sent` makes a rerun print the first result
+Approval binds the exact payout. Paid-work supplies a separate contract key
+for PayPal’s `sender_batch_id`. Standalone payouts use the approval digest.
+A receipt under `$BASHY_HOME/paypal/sent` makes a rerun print the first result
 instead of sending again. `--dry-run` prints the payout and calls nothing. A
 declined approval sends nothing.
 
@@ -53,9 +53,9 @@ type request struct {
 	Digest string          `json:"digest"`
 }
 
-// Payout builds one payout to one email. Its digest is the approval key and
-// PayPal's sender_batch_id.
-func Payout(to, amount, currency, note, ref string) (string, error) {
+// Payout builds one payout to one email. Approval binds the entire request.
+// Contract payments use their own stable batch ID.
+func Payout(to, amount, currency, note, ref, paymentKey string) (string, error) {
 	addr, err := mail.ParseAddress(strings.TrimSpace(to))
 	if err != nil || addr.Name != "" {
 		return "", fmt.Errorf("--to %q: give the payee's PayPal email address", to)
@@ -72,10 +72,20 @@ func Payout(to, amount, currency, note, ref string) (string, error) {
 	item := map[string]any{"recipient_type": "EMAIL", "receiver": addr.Address,
 		"amount": map[string]any{"value": value, "currency": cur}, "note": note, "sender_item_id": ref}
 	seed, _ := json.Marshal([]any{addr.Address, value, cur, note, ref})
+	if paymentKey != "" {
+		if b, err := hex.DecodeString(paymentKey); err != nil || len(b) != 32 || paymentKey != strings.ToLower(paymentKey) {
+			return "", fmt.Errorf("invalid payment key")
+		}
+		seed, _ = json.Marshal([]any{addr.Address, value, cur, note, ref, paymentKey})
+	}
 	sum := sha256.Sum256(seed)
 	digest := hex.EncodeToString(sum[:])
+	batchID := digest[:30]
+	if paymentKey != "" {
+		batchID = paymentKey[:30]
+	}
 	body := map[string]any{
-		"sender_batch_header": map[string]any{"sender_batch_id": digest[:30], "email_subject": "You have a payment"},
+		"sender_batch_header": map[string]any{"sender_batch_id": batchID, "email_subject": "You have a payment"},
 		"items":               []any{item},
 	}
 	b, err := json.Marshal(body)
@@ -255,15 +265,15 @@ case "$1" in
         exit 0 ;;
 esac
 verb=$1; shift
-dry= to= amount= currency=USD note= ref= pos=
+dry= to= amount= currency=USD note= ref= payment_key= pos=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) dry=1; shift ;;
         --json) shift ;;
-        --to|--amount|--currency|--note|--ref)
+        --to|--amount|--currency|--note|--ref|--payment-key)
             [ "$#" -ge 2 ] || fail "Give $1 a value. $usage" 2
             case "$1" in
-                --to) to=$2 ;; --amount) amount=$2 ;; --currency) currency=$2 ;; --note) note=$2 ;; --ref) ref=$2 ;;
+                --to) to=$2 ;; --amount) amount=$2 ;; --currency) currency=$2 ;; --note) note=$2 ;; --ref) ref=$2 ;; --payment-key) payment_key=$2 ;;
             esac
             shift 2 ;;
         -*) fail "Unknown flag $1. $usage" 2 ;;
@@ -284,7 +294,7 @@ case "$verb" in
     payout) ;;
     *) fail "Unknown verb $verb. $usage" 2 ;;
 esac
-req := go.Payout(to, amount, currency, note, ref)
+req := go.Payout(to, amount, currency, note, ref, payment_key)
 [ "$?" -eq 0 ] && [ -n "$req" ] || fail "The payout is not valid (see above). $usage" 2
 digest := go.Field(req, "digest")
 rtitle := go.Field(req, "title")

@@ -42,13 +42,13 @@ case "$*" in
             stale) echo '{"stale":true,"members":[{"email":"pat@example.test","circle":"crew","status":"active"}]}' ;;
             *) echo '{"members":[{"email":"pat@example.test","circle":"crew","status":"active"}]}' ;;
         esac ;;
-    "sprint budget onboard 926 --by pat --customer customer-id --account dev-id --app bikes --circle crew --deadline 2035-01-01T00:00:00Z --checks verification --repository team/bikes --github pat-dev")
+    "sprint budget onboard 926 --by pat --customer customer-id --account dev-id --app bikes --circle crew --deadline 2035-01-01T00:00:00Z --checks verification@99 --repository team/bikes --github pat-dev --repository-id 10 --github-id 20")
         touch "$HOME/onboarded" ;;
     "shape scope set shape --app bikes --circle crew")
         test -f "$HOME/onboarded" && touch "$HOME/scope" ;;
     "sprint budget show 926 --json")
         if [ -f "$HOME/scope" ]; then
-            echo '{"contract":true,"onboarding":{"by":"pat","account":"dev-id","app":"bikes","customer":"customer-id","repository":"team/bikes","github":"pat-dev"}}'
+            echo '{"contract":true,"stories":[{"story":"story123"}],"onboarding":{"by":"pat","account":"dev-id","app":"bikes","customer":"customer-id","repository":"team/bikes","github":"pat-dev"}}'
         else
             echo '{"contract":true}'
         fi ;;
@@ -56,6 +56,9 @@ case "$*" in
         if [ "$FAKE_PENDING" = worker-other-github ]; then echo other; else echo pat-dev; fi ;;
     "gh repo view team/bikes --json visibility")
         if [ "$FAKE_PENDING" = private-repo ]; then echo '{"visibility":"PRIVATE"}'; else echo '{"visibility":"PUBLIC"}'; fi ;;
+    "gh api repos/team/bikes") echo '{"id":10,"default_branch":"main","private":false}' ;;
+    "gh api users/pat-dev") echo '{"id":20}' ;;
+    "gh api repos/team/bikes/collaborators/pat-dev/permission") echo '{"permission":"read","role_name":"read"}' ;;
     "gh repo view team/bikes --json defaultBranchRef")
         echo '{"defaultBranchRef":{"name":"main"}}' ;;
     "shape remote show --app bikes --json")
@@ -116,7 +119,7 @@ func TestPaidWorkOnboarding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	onboard := []string{"job", "onboard", "926", "--email", "pat@example.test", "--account", "dev-id", "--deadline", "2035-01-01T00:00:00Z", "--checks", "verification", "--repository", "team/bikes", "--github", "pat-dev"}
+	onboard := []string{"job", "onboard", "926", "--email", "pat@example.test", "--account", "dev-id", "--deadline", "2035-01-01T00:00:00Z", "--checks", "verification@99", "--repository", "team/bikes", "--github", "pat-dev"}
 	submit := []string{"work", "submit", "926", "story123", "--as", "pat", "--app", "bikes", "--rev", "approved-rev", "-m", "verified"}
 	run("worker", false, submit...)
 	run("", false, onboard...) // consent absent
@@ -147,7 +150,7 @@ func TestPaidWorkOnboarding(t *testing.T) {
 	}
 	run("", true, onboard...)
 	run("existing-collaborator", true, onboard...) // retry with the selected account already on the repository
-	if strings.Contains(calls(), "collaborators/") || strings.Contains(calls(), "permission=push") {
+	if strings.Contains(calls(), "gh api --method PUT") || strings.Contains(calls(), "permission=push") {
 		t.Fatalf("onboarding changed repository permissions: %s", calls())
 	}
 	run("other-account", false, submit...)
@@ -199,12 +202,15 @@ func TestPaidWorkOnboarding(t *testing.T) {
 			t.Fatalf("want %d %q in:\n%s", want, call, log)
 		}
 	}
-	if strings.Contains(log, "--to upstream") || strings.Contains(log, "collaborators/") {
+	if strings.Contains(log, "--to upstream") || strings.Contains(log, "gh api --method PUT") {
 		t.Fatalf("repository write path used: %s", log)
 	}
 	r.pending = ""
-	if out, code := r.run("job", "approve", "926", "story123", "--candidate", "proposal-1"); code != 0 || !strings.Contains(out, "compare the pull request and its commit with the submitted proposal by hand") {
-		t.Fatalf("approval omitted manual comparison: exit %d: %s", code, out)
+	if out, code := r.run("job", "approve", "926", "story123"); code == 0 || !strings.Contains(out, "job check") {
+		t.Fatalf("approval without trusted revision must refuse: exit %d: %s", code, out)
+	}
+	if strings.Contains(calls(), "shape approve") || strings.Contains(calls(), "sprint accept") || strings.Contains(calls(), "gh pr merge") {
+		t.Fatalf("untrusted revision approved, accepted or merged: %s", calls())
 	}
 }
 
