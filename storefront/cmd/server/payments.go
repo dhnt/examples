@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The starter remains independently buildable. Only an opted-in shop
@@ -35,11 +38,12 @@ type paymentSettings struct {
 }
 
 type paymentRecord struct {
-	Stripe    string `json:",omitempty"`
-	Expires   time.Time
-	Reference string `json:",omitempty"`
-	Warning   string `json:",omitempty"`
-	Started   bool   `json:",omitempty"`
+	Unavailable string `json:",omitempty"`
+	Stripe      string `json:",omitempty"`
+	Expires     time.Time
+	Reference   string `json:",omitempty"`
+	Warning     string `json:",omitempty"`
+	Started     bool   `json:",omitempty"`
 }
 
 type paymentReply struct {
@@ -54,7 +58,9 @@ type buyerReceipt struct {
 	Expires         string          `json:"expires_at,omitempty"`
 }
 
-func runPayment(mode string, out any, args ...string) error {
+type createRefusal struct{ error }
+
+func runPayment(shopID, mode string, out any, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	argv := []string{"payment-options"}
@@ -62,12 +68,54 @@ func runPayment(mode string, out any, args ...string) error {
 		argv = []string{"secret", "exec", "payment-options/stripe=PAYMENT_KEY", "--", "bashy", "payment-options"}
 	}
 	c := exec.CommandContext(ctx, "bashy", append(argv, args...)...)
+	c.Env = append(os.Environ(), "PAYMENT_SHOP="+shopID)
 	c.WaitDelay = time.Second
 	b, e := c.Output()
+	if exit, ok := e.(*exec.ExitError); ok {
+		// The vault runner can append diagnostics to the child's stderr.
+		// Only forward messages from the skill's public error vocabulary.
+		for _, line := range bytes.Split(exit.Stderr, []byte("\n")) {
+			var failure struct {
+				Error         string
+				CreateRefused bool `json:"create_refused"`
+			}
+			if json.Unmarshal(line, &failure) == nil && publicPaymentError(failure.Error) {
+				err := errors.New(failure.Error)
+				if failure.CreateRefused && len(args) > 0 && args[0] == "create" {
+					return createRefusal{err}
+				}
+				return err
+			}
+		}
+	}
 	if e != nil || json.Unmarshal(b, out) != nil {
 		return errors.New("payment-options failed")
 	}
 	return nil
+}
+
+func publicPaymentError(message string) bool {
+	if message == "legacy link has no shop identifier: owner review required" {
+		return true
+	}
+	if !strings.HasPrefix(message, "Stripe HTTP ") {
+		return false
+	}
+	rest := strings.TrimPrefix(message, "Stripe HTTP ")
+	if len(rest) < 4 {
+		return false
+	}
+	code, err := strconv.Atoi(rest[:3])
+	if err != nil || code < 300 || code > 599 {
+		return false
+	}
+	switch rest[3:] {
+	case ". Stripe refused the request.", ". Stripe refused: the key may not create payment links.",
+		". Stripe refused: the key may not perform this operation.", ". Stripe reported a conflicting request. Check again.",
+		". Stripe received too many requests. Try again later.", ": unknown result: check Stripe and retry the same request to reconcile":
+		return true
+	}
+	return false
 }
 
 func (s *shop) configurePayments() error {
@@ -84,7 +132,7 @@ func (s *shop) configurePayments() error {
 	}
 	p := &paymentSettings{stripe: mode, hold: 24 * time.Hour, busy: map[string]bool{}}
 	if raw != "" {
-		if err := runPayment("", &p.options, "options", raw); err != nil {
+		if err := runPayment("", "", &p.options, "options", raw); err != nil {
 			return errors.New("check STOREFRONT_PAYMENT_OPTIONS and register payment-options")
 		}
 	}
@@ -102,10 +150,52 @@ func (s *shop) configurePayments() error {
 	return nil
 }
 
-func (s *shop) attachPayment(o *order) {
-	if s.pay != nil {
-		o.Payment = &paymentRecord{Stripe: s.pay.stripe, Expires: time.Now().UTC().Add(s.pay.hold)}
+const stripeAmountNotice = "Stripe accepts order totals from $0.50 to $999,999.99."
+const testNotice = "TEST, no money received"
+
+func (s *shop) preparePayment(w http.ResponseWriter, o *order) bool {
+	if s.pay == nil {
+		return true
 	}
+	p := &paymentRecord{Stripe: s.pay.stripe, Expires: time.Now().UTC().Add(s.pay.hold)}
+	if p.Stripe != "" {
+		if o.Total < 50 || o.Total > 99999999 {
+			p.Unavailable = stripeAmountNotice
+			if len(s.pay.options) == 0 {
+				http.Error(w, p.Unavailable, 400)
+				return false
+			}
+		}
+		if s.records.ShopID == "" {
+			s.records.ShopID = newReservationID()
+		}
+		if p.Stripe == "test" {
+			o.Receipt.TestNotice = testNotice
+		}
+	}
+	o.Payment = p
+	return true
+}
+
+func stripeSummary(lines []pickupLine) string {
+	var parts []string
+	for _, l := range lines {
+		parts = append(parts, fmt.Sprintf("%d × %s", l.Quantity, l.Name))
+	}
+	summary := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, strings.Join(parts, ", "))
+	if len(summary) <= 500 {
+		return summary
+	}
+	end := 497
+	for !utf8.RuneStart(summary[end]) {
+		end--
+	}
+	return summary[:end] + "…"
 }
 
 func (s *shop) orderIndex(id string) int {
@@ -120,7 +210,7 @@ func requestHash(r *http.Request) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(r.PostForm.Encode())))
 }
 
-func (s *shop) stripe(o order, action string) (paymentReply, error) {
+func (s *shop) stripe(o order, action, shopID string) (paymentReply, error) {
 	p := o.Payment
 	var reply paymentReply
 	if s.pay == nil || s.pay.stripe != p.Stripe {
@@ -133,11 +223,7 @@ func (s *shop) stripe(o order, action string) (paymentReply, error) {
 	if action != "check" {
 		verb = "deactivate"
 	}
-	var lines []string
-	for _, l := range o.Receipt.Lines {
-		lines = append(lines, fmt.Sprintf("%d × %s", l.Quantity, l.Name))
-	}
-	err := runPayment(p.Stripe, &reply, verb, o.Receipt.ID, strconv.FormatInt(o.Total, 10), strings.Join(lines, ", "), "pickup")
+	err := runPayment(shopID, p.Stripe, &reply, verb, o.Receipt.ID, strconv.FormatInt(o.Total, 10), stripeSummary(o.Receipt.Lines), "pickup")
 	if err != nil {
 		return reply, err
 	}
@@ -158,7 +244,7 @@ func (s *shop) stripe(o order, action string) (paymentReply, error) {
 			return reply, nil
 		}
 	case "inactive":
-		if verb == "deactivate" {
+		if p.Reference == "" {
 			return reply, nil
 		}
 	}
@@ -178,7 +264,8 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		return view, nil
 	}
 	p, r := *o.Payment, *o.Receipt
-	if r.Status != "open" && r.Status != "paid" && r.Status != "refund_pending" {
+	lateConfirm := r.Status == "expired" && action == "confirm"
+	if !lateConfirm && r.Status != "open" && r.Status != "paid" && r.Status != "refund_pending" {
 		view.MessageForBuyer = "Order " + r.Status
 		return view, nil
 	}
@@ -199,14 +286,33 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		return view, nil
 	}
 	if r.Status == "open" && !time.Now().Before(p.Expires) {
+		if action == "confirm" {
+			expired, e := s.settle(id, "expired")
+			if e != nil || expired.Status != "expired" {
+				return expired, e
+			}
+			return s.settle(id, "confirm")
+		}
 		action = "expired"
 	}
 	reply := paymentReply{Status: "inactive"}
 	var err error
-	if p.Stripe != "" {
+	if lateConfirm {
+		available := map[string]int{}
+		for _, item := range s.inventory() {
+			available[item.ID] = item.Stock
+		}
+		for id, line := range o.Lines {
+			if available[id] < line.Quantity {
+				return view, errors.New("Reservation expired. The items are no longer available. Issue a manual refund.")
+			}
+		}
+	}
+	if p.Stripe != "" && p.Unavailable == "" && !lateConfirm {
+		shopID := s.records.ShopID
 		s.pay.busy[id] = true
 		s.mu.Unlock()
-		reply, err = s.stripe(o, action)
+		reply, err = s.stripe(o, action, shopID)
 		s.mu.Lock()
 		delete(s.pay.busy, id)
 		// A different (legacy) order could have been removed during the call.
@@ -222,9 +328,22 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		err = errors.New("refund missing")
 	}
 	p.Warning = ""
+	var refused createRefusal
 	switch {
+	case errors.As(err, &refused):
+		p.Warning = refused.Error()
+		p.Started = false
+		view.MessageForBuyer = "Stripe could not create a payment link. Contact the shop or use another available payment option."
+		view.Options = slices.Clone(s.pay.options)
+		view.Expires = p.Expires.Format(time.RFC3339)
 	case err != nil:
 		p.Warning = "Payment uncertain. Check Stripe for a second payment or open link before releasing stock. Retry from Staff."
+		if publicPaymentError(err.Error()) {
+			p.Warning = err.Error() + " " + p.Warning
+		}
+		if action == "check" {
+			p.Started = true
+		}
 		view.MessageForBuyer = "Payment needs the shop’s attention."
 	case reply.Status == "paid" || reply.Status == "refunded" || reply.Status == "refund_pending":
 		p.Reference = reply.Payment
@@ -241,10 +360,11 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		}
 		view.MessageForBuyer = "Reservation " + r.Status
 	default:
+		p.Started = reply.Status == "active"
+		view.MessageForBuyer = p.Unavailable
 		view.Options = slices.Clone(s.pay.options)
 		view.Expires = p.Expires.Format(time.RFC3339)
 		if reply.Status == "active" {
-			p.Started = true
 			view.Options = append(view.Options, *reply.Option)
 		}
 		if reply.Status == "pending" {
@@ -300,8 +420,12 @@ func (s *shop) ownerPayment(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, e := s.settle(r.PostForm.Get("id"), action)
-	if e != nil || action == "confirm" && v.Status != "paid" || action == "cancel" && v.Status != "cancelled" && v.Status != "expired" {
-		http.Error(w, "Stock retained. Check the payment and link in Stripe and reload Staff.", 409)
+	if e != nil {
+		http.Error(w, e.Error(), 409)
+		return
+	}
+	if action == "confirm" && v.Status != "paid" || action == "cancel" && v.Status != "cancelled" && v.Status != "expired" {
+		http.Error(w, "Order is "+v.Status+". Review the payment on Staff.", 409)
 		return
 	}
 	w.Header().Set("Location", "../../staff")

@@ -59,6 +59,7 @@ type booking struct {
 }
 
 type records struct {
+	ShopID   string `json:",omitempty"`
 	Orders   []order
 	Bookings []booking
 }
@@ -125,10 +126,30 @@ func openShop(source fs.FS, data, passcode string) (*shop, error) {
 	if err := json.Unmarshal(raw, &s.records); err != nil {
 		return nil, err
 	}
+	migrated := false
 	for _, o := range s.records.Orders {
+		if o.Payment != nil && o.Payment.Stripe != "" {
+			if s.records.ShopID == "" {
+				s.records.ShopID = newReservationID()
+				migrated = true
+			}
+			if o.Payment.Stripe == "test" && o.Receipt.TestNotice == "" {
+				o.Receipt.TestNotice = testNotice
+				migrated = true
+			}
+			if (o.Total < 50 || o.Total > 99999999) && o.Payment.Unavailable == "" {
+				o.Payment.Unavailable = stripeAmountNotice
+				migrated = true
+			}
+		}
 		if o.Payment != nil && (o.Receipt.Status == "open" || o.Receipt.Status == "refund_pending") && (s.pay == nil || s.pay.stripe != o.Payment.Stripe) {
 			o.Payment.Warning = "Restore the original payment settings. Reservation held and any Stripe link may still take payment."
 			log.Print(o.Payment.Warning)
+		}
+	}
+	if migrated {
+		if err := s.save(s.records); err != nil {
+			return nil, err
 		}
 	}
 	return s, nil
@@ -302,7 +323,6 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 			s.ordered(w, receipt.ID, nonce)
 			return
 		}
-		s.attachPayment(&order)
 	}
 	for _, item := range s.inventory() {
 		raw := r.PostForm.Get("qty_" + item.ID)
@@ -323,6 +343,9 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipt.Total = order.Total
+	if nonce != "" && !s.preparePayment(w, &order) {
+		return
+	}
 	next := s.records
 	next.Orders = append(next.Orders, order)
 	if err := s.save(next); err != nil {

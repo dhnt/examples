@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"github.com/qiangli/bashy/examples/payment-options/standin"
 	"io"
 	"net"
@@ -28,6 +29,7 @@ func start(t *testing.T, stripe string) (*standin.Stripe, string) {
 	t.Setenv("STOREFRONT_STAFF_PASSCODE", "fixture")
 	t.Setenv("BASHY_APP_ADDR", "")
 	dir := t.TempDir()
+	t.Setenv("TEST_SHOP_DATA", dir)
 	bin := filepath.Join(dir, "server")
 	c := exec.Command("go", "build", "-o", bin, "./cmd/server")
 	c.Dir = ".."
@@ -128,6 +130,12 @@ func TestFirstCheckout(t *testing.T) {
 	s.Unlock()
 	id := field(t, page(t, base, "/staff", nil, true), "id")
 	c := exec.Command("bashy", "payment-options", "refund", id, "4800", "2 × Desk lamp", "pickup", "pi_1")
+	b, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SHOP_DATA"), "storefront.json"))
+	var shop struct{ ShopID string }
+	if err != nil || json.Unmarshal(b, &shop) != nil || shop.ShopID == "" {
+		t.Fatal("missing shop identifier")
+	}
+	c.Env = append(os.Environ(), "PAYMENT_SHOP="+shop.ShopID)
 	if b, e := c.CombinedOutput(); e != nil {
 		t.Fatal(e, string(b))
 	}
@@ -210,5 +218,34 @@ func TestPastedDetailsWithoutStripe(t *testing.T) {
 	html := page(t, base, "/order", f, false)
 	if !strings.Contains(html, "&lt;b&gt;memo&lt;/b&gt;") || !strings.Contains(html, "Cash") || strings.Contains(html, "Pay now") || s.Reads+s.Writes != 0 {
 		t.Fatal(html)
+	}
+}
+
+func TestFirstLinkRefusal(t *testing.T) {
+	s, base := start(t, "fixture")
+	s.Lock()
+	s.Refuse = "/v1/payment_links"
+	s.RefusalCode = 403
+	s.Unlock()
+	id := strings.Repeat("c", 64)
+	f := url.Values{"id": {id}, "name": {"Buyer"}, "contact": {"placeholder"}, "qty_lamp": {"2"}, "max_cents": {"4800"}}
+	receipt := page(t, base, "/api/orders", f, false)
+	if !strings.Contains(receipt, "Cash") {
+		t.Error("manual payment choices disappeared after a definite refusal")
+	}
+	b, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SHOP_DATA"), "storefront.json"))
+	var saved struct {
+		Orders []struct{ Payment struct{ Started bool } }
+	}
+	if err != nil || json.Unmarshal(b, &saved) != nil || len(saved.Orders) != 1 || saved.Orders[0].Payment.Started {
+		t.Error("refused create left a started marker in the store")
+	}
+	staff := page(t, base, "/staff", nil, true)
+	if !strings.Contains(staff, "Stripe HTTP 403. Stripe refused: the key may not create payment links.") || strings.Contains(staff, "assignment mismatch") {
+		t.Fatal(staff)
+	}
+	page(t, base, "/staff/orders/payment", url.Values{"id": {id}, "action": {"cancel"}, "token": {field(t, staff, "token")}}, true)
+	if !strings.Contains(page(t, base, "/staff", nil, true), "cancelled") {
+		t.Fatal("reservation held")
 	}
 }

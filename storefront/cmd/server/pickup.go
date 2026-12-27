@@ -22,16 +22,17 @@ type pickupLine struct {
 }
 
 type pickupReceipt struct {
-	Schema    string       `json:"schema"`
-	ID        string       `json:"id"`
-	Kind      string       `json:"kind"`
-	Status    string       `json:"status"`
-	CreatedAt string       `json:"created_at"`
-	Slot      string       `json:"slot,omitempty"`
-	Lines     []pickupLine `json:"lines"`
-	Message   string       `json:"message,omitempty"`
-	Currency  string       `json:"currency"`
-	Total     int64        `json:"total_cents"`
+	TestNotice string       `json:"test_notice,omitempty"`
+	Schema     string       `json:"schema"`
+	ID         string       `json:"id"`
+	Kind       string       `json:"kind"`
+	Status     string       `json:"status"`
+	CreatedAt  string       `json:"created_at"`
+	Slot       string       `json:"slot,omitempty"`
+	Lines      []pickupLine `json:"lines"`
+	Message    string       `json:"message,omitempty"`
+	Currency   string       `json:"currency"`
+	Total      int64        `json:"total_cents"`
 }
 
 // Number is the short order number the buyer names at pickup: the start of
@@ -160,7 +161,9 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipt.Total = order.Total
-	s.attachPayment(&order)
+	if !s.preparePayment(w, &order) {
+		return
+	}
 	next := s.records
 	next.Orders = append(next.Orders, order)
 	if err := s.save(next); err != nil {

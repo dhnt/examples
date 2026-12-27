@@ -43,15 +43,16 @@ type bookingView struct {
 }
 
 type orderView struct {
-	Payment   string       `json:"payment,omitempty"`
-	Warning   string       `json:"payment_warning,omitempty"`
-	ID        string       `json:"id"`
-	Status    string       `json:"status"`
-	Name      string       `json:"name"`
-	Contact   string       `json:"contact"`
-	Lines     []pickupLine `json:"lines"`
-	Total     int64        `json:"total_cents"`
-	CreatedAt string       `json:"created_at"`
+	TestNotice string       `json:"test_notice,omitempty"`
+	Payment    string       `json:"payment,omitempty"`
+	Warning    string       `json:"payment_warning,omitempty"`
+	ID         string       `json:"id"`
+	Status     string       `json:"status"`
+	Name       string       `json:"name"`
+	Contact    string       `json:"contact"`
+	Lines      []pickupLine `json:"lines"`
+	Total      int64        `json:"total_cents"`
+	CreatedAt  string       `json:"created_at"`
 }
 
 func viewBooking(b booking) bookingView {
@@ -66,6 +67,7 @@ func viewOrder(o order) orderView {
 	}
 	if o.Receipt != nil {
 		v.ID, v.Status, v.CreatedAt = o.Receipt.ID, o.Receipt.Status, o.Receipt.CreatedAt
+		v.TestNotice = o.Receipt.TestNotice
 		v.Lines = append(v.Lines, o.Receipt.Lines...)
 	}
 	return v
@@ -184,7 +186,7 @@ func (s *shop) deleteAPI(w http.ResponseWriter, r *http.Request) {
 		pickupJSON(w, 200, map[string]string{"id": id, "message": "Cancelled."})
 		return
 	}
-	next := records{Orders: slices.Clone(s.records.Orders), Bookings: slices.Clone(s.records.Bookings)}
+	next := records{ShopID: s.records.ShopID, Orders: slices.Clone(s.records.Orders), Bookings: slices.Clone(s.records.Bookings)}
 	n := len(next.Orders) + len(next.Bookings)
 	if kind == "orders" {
 		next.Orders = slices.DeleteFunc(next.Orders, func(o order) bool { return o.Receipt != nil && o.Receipt.ID == id })

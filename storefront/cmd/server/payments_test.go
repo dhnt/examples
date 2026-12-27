@@ -3,11 +3,13 @@ package main
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func manualShop(t *testing.T) *shop {
@@ -119,5 +121,116 @@ func TestSettingsChanged(t *testing.T) {
 	}
 	if w := request(reopened.handler(), "POST", "/order", f, false); w.Code != 409 {
 		t.Fatal("stale order accepted")
+	}
+}
+
+func TestLateConfirmation(t *testing.T) {
+	for _, sold := range []bool{false, true} {
+		s := manualShop(t)
+		h := s.handler()
+		request(h, "POST", "/order", browserOrder(), false)
+		o := s.records.Orders[0]
+		o.Payment.Expires = time.Now().Add(-time.Minute)
+		if sold {
+			s.sweep()
+			request(h, "POST", "/order", browserOrder(), false)
+		}
+		w := request(h, "POST", "/staff/orders/payment", url.Values{"token": {s.pickupCloseToken()}, "action": {"confirm"}, "id": {o.Receipt.ID}}, true)
+		if sold && (w.Code != 409 || !strings.Contains(w.Body.String(), "refund")) || !sold && (w.Code != 303 || s.records.Orders[0].Receipt.Status != "paid") {
+			t.Errorf("sold=%t: %d %s", sold, w.Code, w.Body)
+		}
+	}
+}
+func TestSmallStripeOnlyOrder(t *testing.T) {
+	s := manualShop(t)
+	s.pay.stripe = "fixture"
+	s.pay.options = nil
+	s.catalog.Items[1].Price = 12
+	w := request(s.handler(), "POST", "/order", browserOrder(), false)
+	if w.Code != 400 || len(s.records.Orders) != 0 {
+		t.Fatalf("status %d, reserved %d orders", w.Code, len(s.records.Orders))
+	}
+}
+
+func TestTestPaymentLabel(t *testing.T) {
+	s := manualShop(t)
+	s.pay.stripe = "test"
+	s.catalog.Items[1].Price = 12
+	w := request(s.handler(), "POST", "/order", browserOrder(), false)
+	for _, body := range []string{w.Body.String(), request(s.handler(), "GET", "/staff", nil, true).Body.String()} {
+		if !strings.Contains(body, "TEST, no money received") {
+			t.Error("missing test label")
+		}
+	}
+}
+
+func TestTestReceiptSurvivesRestart(t *testing.T) {
+	s := manualShop(t)
+	s.pay.stripe = "test"
+	bin := t.TempDir()
+	delegate := `#!/bin/sh
+unset BASHY_FLEET_TOKEN
+[ "$1" = secret ] && [ "$2" = exec ] || exit 1
+printf '%s\n' '{"status":"paid","payment":"pi_fixture"}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "bashy"), []byte(delegate), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	f := url.Values{"id": {newReservationID()}, "max_cents": {"4800"}, "name": {"Buyer"}, "contact": {"placeholder"}, "qty_lamp": {"2"}}
+	receipt := request(s.handler(), "POST", "/api/orders", f, false)
+	if receipt.Code != 201 || !strings.Contains(receipt.Body.String(), testNotice) || !strings.Contains(receipt.Body.String(), `"status":"paid"`) {
+		t.Fatal(receipt.Body)
+	}
+	stored, err := os.ReadFile(s.file)
+	if err != nil || !strings.Contains(string(stored), testNotice) {
+		t.Fatal("missing notice on disk", err)
+	}
+	reopened, err := openShop(testShop, filepath.Dir(s.file), "test-passcode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(request(reopened.handler(), "GET", "/staff", nil, true).Body.String(), testNotice) {
+		t.Fatal("missing test notice after settings change")
+	}
+}
+
+func TestSmallOrderManualFallback(t *testing.T) {
+	s := manualShop(t)
+	s.pay.stripe = "fixture"
+	s.catalog.Items[1].Price = 25
+	f := browserOrder()
+	f.Set("qty_lamp", "1")
+	w := request(s.handler(), "POST", "/order", f, false)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "$0.50") || !strings.Contains(w.Body.String(), "Cash") {
+		t.Fatal(w.Code, w.Body)
+	}
+	o := s.records.Orders[0]
+	w = request(s.handler(), "POST", "/staff/orders/payment", url.Values{"id": {o.Receipt.ID}, "action": {"cancel"}, "token": {s.pickupCloseToken()}}, true)
+	if w.Code != 303 || s.inventory()[1].Stock != 2 {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+func TestLongStripeSummary(t *testing.T) {
+	summary := stripeSummary([]pickupLine{{Name: strings.Repeat("灯", 600), Quantity: 1}})
+	if !strings.HasPrefix(summary, "1 × 灯") || !strings.HasSuffix(summary, "…") || !utf8.ValidString(summary) || len(summary) > 500 {
+		t.Fatal(summary)
+	}
+}
+
+func TestWrappedRefusal(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+unset BASHY_FLEET_TOKEN
+printf '%s\n' '{"error":"Stripe HTTP 403. Stripe refused: the key may not create payment links."}' 'wrapper diagnostic: sentinel' >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "bashy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	err := runPayment("shop", "test", &paymentReply{}, "create")
+	if err == nil || err.Error() != "Stripe HTTP 403. Stripe refused: the key may not create payment links." {
+		t.Fatal(err)
 	}
 }

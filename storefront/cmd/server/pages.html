@@ -77,6 +77,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 </table>
 {{if .Nonce}}
 <h2>Payment</h2>
+{{with .TestNotice}}<p><strong>{{.}}</strong></p>{{end}}
 {{with .MessageForBuyer}}<p><strong>{{.}}</strong></p>{{end}}
 {{range .Options}}<p>{{if .Link}}<a href="{{.Link}}" rel="noreferrer">{{.Label}}</a>{{else}}<strong>{{.Label}}</strong> · {{.Text}}{{end}}</p>{{end}}
 {{with .Expires}}<p>Reserved until <time datetime="{{.}}">{{.}}</time></p>{{end}}
@@ -101,13 +102,15 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <td>{{range .Lines}}{{.Quantity}} × {{.Name}}<br>{{end}}</td><td>{{money .Total}}</td><td>{{$pay := .Payment}}{{with .Receipt}}
 <span class="number">{{.Number}}</span><br>{{.Status}}
 {{if $pay}}
+{{with .TestNotice}}<p><strong>{{.}}</strong></p>{{end}}
 {{with $pay.Reference}}<p>Payment confirmed · {{.}}</p>{{end}}
 {{with $pay.Warning}}<p role="alert">{{.}}</p>{{end}}
-{{if and $.Owner (or (eq .Status "open") (eq .Status "paid") (eq .Status "refund_pending"))}}
+{{if and $.Owner (or (eq .Status "open") (eq .Status "paid") (eq .Status "refund_pending") (eq .Status "expired"))}}
 <form method="post" action="staff/orders/payment">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="token" value="{{$.CloseToken}}">
 <button name="action" value="check">Check payment</button>
+{{if eq .Status "expired"}}<button name="action" value="confirm">Record late payment</button>{{end}}
 {{if eq .Status "open"}}
 <button name="action" value="confirm">Confirm payment received</button>
 <button name="action" value="cancel">Cancel reservation</button>

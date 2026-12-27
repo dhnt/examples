@@ -166,7 +166,12 @@ stock is reserved. Keep the browser receipt or the original API request
    ]'
    ```
 
-3. Start the shop with staff access. On **Staff**, verify the money arrived
+3. Reservations for cash, Zelle, PayPal, Venmo and Stripe all expire after
+   24 hours by default. If money arrives after expiry, choose **Record late
+   payment** on Staff. The shop checks every item again. If stock has sold,
+   return the money manually.
+
+   Start the shop with staff access. On **Staff**, verify the money arrived
    independently, then choose **Confirm payment received** before pickup.
    A buyer message or return page never confirms a payment.
 
@@ -176,7 +181,8 @@ stock is reserved. Keep the browser receipt or the original API request
    select a sandbox and create a restricted test key. Grant write access for
    Payment Links, Checkout Sessions, Products, Prices and refunds (Charges
    and refunds). Check the sandbox request log for permission errors.
-2. Save the key using the private prompt
+2. Sign in to the dhnt cloud vault. It stores the key for the payment command.
+   Save the key using the private prompt
    `bashy ask --name PAYMENT_KEY --stdout | bashy secret set payment-options/stripe`.
    Keep the key out of the server environment. The server uses `bashy secret exec`
    only for the payment command. Use the same vault, sandbox and private
@@ -191,10 +197,11 @@ stock is reserved. Keep the browser receipt or the original API request
    quantities and USD total. Approve the money request. Use **Refresh payment
    options** on the receipt and choose **Pay now**. Verify the amount and
    complete checkout using [Stripe test details](https://docs.stripe.com/testing).
-5. On **Staff** choose **Check payment**. Look for paid and the payment ID.
+5. On **Staff** choose **Check payment**. Look for paid, the payment ID and **TEST, no money received**.
    The running server also polls active orders. Try **Cancel reservation**
    on a different unpaid order and verify the hosted link is inactive.
-   For refunds use the registered `payment-options refund` command described
+   For refunds, set `PAYMENT_SHOP` to the `ShopID` in the shop data file
+   `storefront.json` (export it for the payment command). Then use the registered `payment-options refund` command described
    in the payment-options README, with the full ID from `bashy storefront
    list orders --json`, total cents, and the exact item summary from the
    approval (e.g. `2 × Desk lamp`). Approve and repeat. Check payment again
@@ -213,3 +220,8 @@ Run `go test ./...` here and `go test -v` in `storefront/integration` in the
 examples checkout. The latter runs the server and Bash# skill with a local
 approval delegate and Stripe stand-in. It cannot verify real permissions,
 wallet availability or the hosted checkout experience.
+
+Keep the shop data directory when restarting the store. New Stripe links carry
+its random shop ID. If Staff reports an older link without a shop ID, review
+that link and its payments in the original sandbox before fulfilling an order
+or releasing its stock. The store cannot attribute that link to a shop.
