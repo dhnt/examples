@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -58,23 +59,68 @@ func fit(fields map[string]any) {
 	delete(fields, "suffix")
 }
 
-func main() {
-	if len(os.Args) == 2 && os.Args[1] == "normalize" {
-		if _, err := io.Copy(os.Stdout, norm.NFKC.Reader(os.Stdin)); err != nil {
-			fail("Check the draft text.")
+// Keep the spelling for display separate from the Unicode and URL decoded
+// strings used for privacy checks. Never treat local filenames as public text.
+func readDraft(path string) {
+	const retry = "Check that the draft is complete and saved as UTF-8 or UTF-16."
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fail("Choose a draft file you can open.")
+	}
+	// An unmarked JSON object starts with ASCII whitespace or '{', so
+	// the zero byte identifies the byte order for unmarked UTF-16.
+	var fallback transform.Transformer = transform.Nop
+	if len(data) >= 2 {
+		switch {
+		case data[0] == 0:
+			fallback = unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM).NewDecoder()
+		case data[1] == 0:
+			fallback = unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewDecoder()
 		}
+	}
+	data, _, err = transform.Bytes(unicode.BOMOverride(fallback), data)
+	var draft map[string]any
+	if err != nil || !utf8.Valid(data) || json.Unmarshal(data, &draft) != nil {
+		fail(retry)
+	}
+	check := make(map[string]string)
+	for _, k := range []string{"title", "price", "text", "link"} {
+		s, ok := draft[k].(string)
+		if !ok {
+			continue
+		}
+		if k == "text" {
+			s = strings.ReplaceAll(s, "\r\n", "\n")
+			draft[k] = s
+		}
+		if k == "link" {
+			s, err = url.PathUnescape(s)
+			if err != nil || !utf8.ValidString(s) {
+				fail("Check the public link for typing mistakes.")
+			}
+		}
+		check[k] = norm.NFKC.String(strings.ReplaceAll(s, "\u200d", ""))
+	}
+	if json.NewEncoder(os.Stdout).Encode(map[string]any{"draft": draft, "check": check}) != nil {
+		fail(retry)
+	}
+}
+
+func main() {
+	if len(os.Args) == 3 && os.Args[1] == "read-draft" {
+		readDraft(os.Args[2])
 		return
 	}
 	const retry = "Choose a new folder where you can save the page."
 	var fields map[string]any
-	if len(os.Args) != 3 || json.NewDecoder(os.Stdin).Decode(&fields) != nil {
+	if len(os.Args) != 4 || os.Args[1] != "render" || json.NewDecoder(os.Stdin).Decode(&fields) != nil {
 		fail("Check the draft and try again.")
 	}
 	fit(fields)
 	var hashes []string
 	photos := []string{}
 	for i, src := range fields["photos"].([]any) {
-		name, sum, err := copyPhoto(filepath.Join(filepath.Dir(os.Args[1]), src.(string)), os.Args[2], i+1)
+		name, sum, err := copyPhoto(filepath.Join(filepath.Dir(os.Args[2]), src.(string)), os.Args[3], i+1)
 		if err != nil {
 			fail("Choose a readable JPEG or PNG photo beside the draft and try again.")
 		}
@@ -91,7 +137,7 @@ func main() {
 	}
 	// Bind even non-visible differences (place ID, image bytes) to this preview.
 	fields["revision"] = fmt.Sprintf("%x", sha256.Sum256(record))
-	f, err := os.OpenFile(filepath.Join(os.Args[2], "sheet.html"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(os.Args[3], "sheet.html"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		fail(retry)
 	}

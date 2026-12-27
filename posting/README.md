@@ -1,5 +1,8 @@
 # Prepare a post
 
+To get started, ask your assistant to set up the **Posting** example from
+the [Bashy examples collection](https://github.com/dhnt/examples) on your computer.
+
 Ask your assistant, “Make a posting sheet for Facebook Marketplace” or
 “Help me post on Nextdoor.” For Nextdoor, say whether you want to list
 an item or announce an event.

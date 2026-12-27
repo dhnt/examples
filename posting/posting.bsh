@@ -31,22 +31,31 @@ json=
 if [ "$#" = 6 ] && [ "$6" = --json ]; then json=yes
 elif [ "$#" != 5 ]; then fail "$usage"; fi
 site=$2 place=$3 draft=$4 folder=$5
+case "$site" in
+    recipes/marketplace.json|recipes/nextdoor.json) site=$here/$site ;;
+esac
 case "$folder" in
     /*|?:/*|?:\\*|\\\\*) ;;
     *) folder=$PWD/$folder ;;
 esac
 page=$folder/sheet.html
 record=$folder/approval.json
-work=$(mktemp -d) || fail 'Make room for temporary files and try again.'
+work=$(mktemp -d 2>/dev/null) || fail 'Make room for temporary files and try again.'
 trap 'rm -rf -- "$work"' EXIT
 jq_bashy() { "$runner" jq "$@"; }
+
+helper=$work/render.exe
+export BASHY_ADAPTER_INPROC=1
+"$runner" go build -C "$here" -o "$helper" ./cmd/sheet ||
+    fail 'Set up the Bashy Go tools and try again.'
+"$helper" read-draft "$draft" > "$work/draft" || exit 2
 
 # Validate the entire site description, including unused places. No commands,
 # custom redirects or credentials are part of this format.
 jq_bashy -es --arg place "$place" '
  def shape($required; $optional):
    type=="object" and (($required-keys)==[]) and ((keys-$required-$optional)==[]);
- def plain: type=="string" and test("[^\\p{Z}\\s]") and (test("\\p{C}")|not);
+ def plain: type=="string" and (gsub("\u200d";"") | gsub("\t";" ") | test("[^\\p{Z}\\s]") and (test("\\p{C}")|not));
  def page: plain and test("^https://([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/[A-Za-z0-9_./~-]*)?$");
  def source: .=="not checked" or page;
  def form:
@@ -63,52 +72,64 @@ jq_bashy -es --arg place "$place" '
    shape(["site","official","places"];[]) and (.site|plain)
    and (.official|shape(["status","source"];[]) and (.source|source)
         and (.status=="not checked" or .status=="needs approval" or .status=="unavailable" or .status=="available"))
-   and (.places|type=="object" and has($place) and all(keys[];plain) and all(.[];form));
- def draft:
-   shape(["title","text","link"];["price","photos"]) and (.link|page)
-   and (.title|plain) and ((has("price")|not) or (.price|plain))
-   and (.text|type=="string" and (gsub("\n";" ")|plain))
-   and all(.title,.text,(.price//"");contains("://")|not);
+   and (.places|type=="object" and all(keys[];plain) and all(.[];form));
+ def public_link:
+   plain and test("^https://([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/[A-Za-z0-9_./~%-]*)?(\\?[A-Za-z0-9_./~%=&+?-]*)?$");
  def photos:
-   ((has("photos")|not) or (.photos|type=="array" and all(.[];plain and test("^[\\p{L}\\p{N}_ -]+\\.(?i:jpe?g|png)$"))));
- if length!=2 or (.[0]|site|not) or (.[1]|draft|not) then false
- elif (.[1]|photos|not) then {bad_photo:true}
+   (has("photos")|not) or (.photos|type=="array" and all(.[];
+     plain and test("^[\\p{L}\\p{N}_ ()-]+\\.(?i:jpe?g|png)$")));
+ def phone($field):
+   gsub("\\b(?:[12][0-9]{3}-(?:0[1-9]|1[012])-(?:0[1-9]|[12][0-9]|3[01])|(?:0?[1-9]|1[012])/(?:0?[1-9]|[12][0-9]|3[01])/[12][0-9]{3})\\b";"DATE")
+   | (if $field=="link" then gsub("\\b[0-9]{8}\\b";"ID") else . end)
+   | test("(?:\\p{Nd}[\\s.*+()/-]*){7}");
+ def address:
+   test("\\b\\p{Nd}+[a-z]?\\s+(?:[\\p{L}\\p{N}_\\x27.-]+\\s+){1,5}(?:street|st|road|rd|avenue|ave|boulevard|blvd|drive|dr|lane|ln|way|court|ct|circle|cir|place|pl|terrace|ter|highway|hwy|parkway|pkwy|trail|trl|loop)\\b|\\p{L}+stra(?:ss|ß)e\\s+\\p{Nd}+";"i");
+ def problem($field):
+   if test("@") then "Remove the email address from the \($field)."
+   elif address then "Remove the home address from the \($field)."
+   elif phone($field) then "Remove the phone number from the \($field)."
+   elif test("\\b(?:paypal|venmo|zelle|cash\\s*app|iban|routing number|bank account|card number)\\b";"i")
+     then "Remove payment details from the \($field)."
+   elif $field=="link" and test("[?&](key|token|secret|password|api_key|access_token)=";"i")
+     then "Remove private details from the link."
+   elif (if $field=="link" then test("://.+://") else contains("://") end)
+     then "Remove the extra link from the \($field)."
+   else empty end;
+ def issue($d;$check):
+   if length!=2 or (.[0]|site|not) then "Choose a valid site file."
+   elif (.[0].places|has($place)|not) then "Choose a place listed for this site."
+   elif ($d|shape(["title","text"];["price","photos","link"])|not) then "Check the draft fields and include a title and text."
+   elif ($d.title|plain|not) then "Enter a title for the post."
+   elif ($d|has("price") and (.price|plain|not)) then "Enter a price or leave it out."
+   elif ($d.text|type!="string" or (gsub("\n";" ")|plain|not)) then "Enter the text of the post."
+   elif ($d|photos|not) then "Choose a readable JPEG or PNG photo beside the draft and list just its filename."
+   else ([$check|to_entries[]|.key as $k|.value|problem($k)][0] //
+     (if ($d.link|public_link|not) then "Enter a public HTTPS link." else null end))
+   end;
+ .[1].draft as $d | issue($d;.[1].check) as $error |
+ if $error then {error:$error}
  else
-   .[0] as $s | .[1] as $d | $s.places[$place] as $f |
+   .[0] as $s | $s.places[$place] as $f |
    (reduce ["title","price"][] as $k ({prefix:""};
      if $d[$k]==null then .
      elif ($f.fields|index($k))!=null then .[$k]=$d[$k]
      else .prefix+=($d[$k]+"\n") end)) +
-   {site:$s.site,place:$place,destination:$f.name,page:$f.page,steps:$f.steps,
+   {site:$s.site,place:$place,destination:$f.name,page:$f.page,host:($f.page|split("/")[2]),steps:$f.steps,
     source:$f.source,steps_source:($f.steps_source//$f.source),
     limit:($f.limit//$f.encoded_limit),encoded:($f|has("encoded_limit")),
     text:$d.text,suffix:("\n\n"+$d.link),photos:($d.photos//[])}
    + (if $f.share then {share:$f.share} else {} end)
- end' -- "$site" "$draft" > "$work/fields" 2>/dev/null ||
-    fail 'Check the site, place and public draft, and remove any extra links.'
+ end' -- "$site" "$work/draft" > "$work/fields" 2>/dev/null ||
+    fail 'Choose a readable site file and a complete draft.'
 
-if jq_bashy -e '.bad_photo' "$work/fields" >/dev/null; then
-    fail 'Choose a readable JPEG or PNG photo beside the draft and list just its filename.'
-fi
+issue=$(jq_bashy -r '.error // ""' "$work/fields") || fail 'Check the draft and try again.'
+[ -z "$issue" ] || fail "$issue"
 
-helper=$work/render.exe
-export BASHY_ADAPTER_INPROC=1
-"$runner" go build -C "$here" -o "$helper" ./cmd/sheet ||
-    fail 'Set up the Bashy Go tools and try again.'
-
-# Check normalized text, but preserve the original spelling in the final copy.
-jq_bashy -r '(.title//""),(.price//""),.prefix,.text,.suffix,.photos[]' "$work/fields" > "$work/raw"
-"$helper" normalize < "$work/raw" > "$work/plain"
-jq_bashy -Res '
-  test("@|://.+://|(?:[\\p{Nd}][\\s.+()/-]*){7}|\\b[\\p{Nd}]+\\s+(?:[\\p{L}\\p{N}_\\x27.-]+\\s+){1,5}(?:street|st|road|rd|avenue|ave|boulevard|blvd|drive|dr|lane|ln|way|court|ct|circle|cir|place|pl|terrace|ter|highway|hwy|parkway|pkwy|trail|trl|loop)\\b|\\b(?:paypal|venmo|zelle|cash\\s*app|iban|routing number|bank account|card number)\\b";"i")|not
-' "$work/plain" >/dev/null ||
-    fail 'Remove possible home address, phone, email or payment details first.'
-
-mkdir "$work/out"
-"$helper" "$draft" "$work/out" < "$work/fields" > "$work/preview" || exit 2
+mkdir "$work/out" 2>/dev/null || fail 'Make room for temporary files and try again.'
+"$helper" render "$draft" "$work/out" < "$work/fields" > "$work/preview" || exit 2
 approved=false
 if [ "$verb" = sheet ]; then
-    mkdir -- "$folder" && cp -- "$work/out/"* "$folder/" ||
+    { mkdir -- "$folder" && cp -- "$work/out/"* "$folder/"; } 2>/dev/null ||
         fail 'Choose a new folder where you can save the page.'
 else
     for f in "$work/out/"*; do

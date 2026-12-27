@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 type object = map[string]any
@@ -53,6 +54,11 @@ func (x *trial) run(verb, reply string, ok bool, opts ...string) string {
 	x.Helper()
 	b, _ := json.Marshal(x.draft)
 	x.write("draft.json", b)
+	return x.invoke(verb, reply, ok, opts...)
+}
+
+func (x *trial) invoke(verb, reply string, ok bool, opts ...string) string {
+	x.Helper()
 	x.Setenv("POSTING_OWNER", x.owner)
 	cmd := exec.Command("bashy", append([]string{"posting.bsh", verb, x.recipe, x.place, x.path("draft.json"), filepath.ToSlash(x.path("My page"))}, opts...)...)
 	cmd.Stdin = strings.NewReader(reply + "\n")
@@ -303,7 +309,7 @@ func TestFormOnly(t *testing.T) {
 	x.form(object{"name": "Jobs", "page": "https://example.org/jobs"})
 	x.draft = object{"title": "Help needed", "text": "Weekend shift", "link": "https://example.org/job"}
 	x.run("sheet", "", true)
-	x.has(x.page(), "Jobs", "Weekend shift")
+	x.has(x.page(), "Jobs", "Weekend shift", "<span>example.org</span>")
 	for k, v := range (object{"browser": "click", "token": "secret", "page": "javascript:void(0)", "share": "unofficial", "source": ""}) {
 		y := setup(t)
 		y.form(object{k: v})
@@ -337,4 +343,167 @@ func TestChangedPreviewCannotBeApproved(t *testing.T) {
 	x.write("front.jpg", replacement.Bytes())
 	x.run("approve", "APPROVE", false)
 	x.noRecord()
+}
+
+func TestNormalDraft(t *testing.T) {
+	for _, tc := range []struct{ field, value string }{
+		{"photo", "IMG_20261227_101500.jpg"},
+		{"photo", "photo (1).jpg"},
+		{"text", "Available 2026-12-27"},
+		{"text", "Available 12/27/2026"},
+		{"title", "Oak\tdesk"},
+		{"title", "Family 👨‍👩‍👧‍👦"},
+		{"link", "https://example.org/p/12345678"},
+		{"link", "https://example.org?id=12345678&item=desk"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			x := setup(t)
+			if tc.field == "photo" {
+				x.write(tc.value, photo(true))
+				x.draft["photos"] = []string{tc.value}
+			} else {
+				x.draft[tc.field] = tc.value
+			}
+			x.run("sheet", "", true)
+			if tc.field == "photo" {
+				x.has(x.page(), "photo-1.jpg")
+				if strings.Contains(x.page(), tc.value) {
+					t.Error("source name on page")
+				}
+			} else {
+				x.has(x.page(), strings.ReplaceAll(tc.value, "&", "&amp;"))
+			}
+		})
+	}
+}
+
+func (x *trial) refusal(words ...string) {
+	x.Helper()
+	x.checkError(x.run("sheet", "", false), words...)
+}
+
+func (x *trial) checkError(output string, words ...string) {
+	x.Helper()
+	msg := strings.TrimSpace(output)
+	x.has(strings.ToLower(msg), words...)
+	if strings.Contains(msg, "\n") || strings.Count(msg, ".") != 1 {
+		x.Errorf("expected one plain sentence, got %q", msg)
+	}
+}
+
+func TestFieldErrors(t *testing.T) {
+	for _, tc := range []struct{ field, value, reason string }{
+		{"text", "Call 555-0100", "phone"},
+		{"text", "55512345", "phone"},
+		{"text", "555-12\u200d3-4567", "phone"},
+		{"text", "(555) 123-4567", "phone"},
+		{"text", "555*123*4567", "phone"},
+		{"text", "2026-12-27 or 5551234567", "phone"},
+		{"title", "+1 555 123 4567", "phone"},
+		{"price", "555.0100", "phone"},
+		{"text", "12B Oak Street", "address"},
+		{"text", "Lindenstrasse 12, 10115 Berlin", "address"},
+		{"title", "x@example.org", "email"},
+		{"text", "PayPal", "payment"},
+		{"link", "http://example.org", "https"},
+		{"link", "https://example.org/x@example.org", "email"},
+		{"link", "https://example.org/?who=x%40example.org", "email"},
+		{"link", "https://example.org/555-0100", "phone"},
+		{"link", "https://example.org/?ref=5551234567", "phone"},
+		{"place", "missing", "place"},
+		{"photo", "missing.png", "jpeg"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			x := setup(t)
+			switch tc.field {
+			case "place":
+				x.place = tc.value
+			case "photo":
+				x.draft["photos"] = []string{tc.value}
+			default:
+				x.draft[tc.field] = tc.value
+			}
+			x.refusal(tc.field, tc.reason)
+		})
+	}
+}
+
+func TestWindowsDraft(t *testing.T) {
+	for _, encoding := range []string{"utf8", "utf16le", "utf16be", "utf16le-unmarked", "utf16be-unmarked"} {
+		t.Run(encoding, func(t *testing.T) {
+			x := setup(t)
+			x.draft["text"] = "Desk\t🪑\r\nOak"
+			b, _ := json.MarshalIndent(x.draft, "", "\t")
+			s := "\ufeff" + strings.ReplaceAll(string(b), "\n", "\r\n")
+			if strings.HasSuffix(encoding, "-unmarked") {
+				s = strings.TrimPrefix(s, "\ufeff")
+			}
+			b = []byte(s)
+			if encoding != "utf8" {
+				var order binary.AppendByteOrder = binary.LittleEndian
+				if strings.HasPrefix(encoding, "utf16be") {
+					order = binary.BigEndian
+				}
+				b = nil
+				for _, v := range utf16.Encode([]rune(s)) {
+					b = order.AppendUint16(b, v)
+				}
+			}
+			x.write("draft.json", b)
+			x.invoke("sheet", "", true)
+			x.has(x.page(), "Desk\t🪑\nOak")
+		})
+	}
+}
+
+func TestBundledRecipeFromElsewhere(t *testing.T) {
+	x := setup(t)
+	script, err := filepath.Abs("posting.bsh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(x.dir)
+	t.Setenv("POSTING_OWNER", "true")
+	b, _ := json.Marshal(x.draft)
+	x.write("draft.json", b)
+	out, err := exec.Command("bashy", script, "sheet", x.recipe, x.place, "draft.json", "My page").CombinedOutput()
+	if err != nil {
+		t.Fatal(err, string(out))
+	}
+	x.has(x.page(), "</a> <span>www.facebook.com</span>")
+}
+
+func TestFolderError(t *testing.T) {
+	x := setup(t)
+	x.run("sheet", "", true)
+	x.refusal("folder")
+}
+
+func TestMalformedFiles(t *testing.T) {
+	x := setup(t)
+	x.write("draft.json", []byte(`{"title":`))
+	x.checkError(x.invoke("sheet", "", false), "draft")
+	x.write("site.json", []byte("{"))
+	x.recipe = x.path("site.json")
+	x.refusal("site")
+}
+
+func TestTransparentPNG(t *testing.T) {
+	x := setup(t)
+	im := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	im.SetNRGBA(0, 0, color.NRGBA{210, 45, 22, 0})
+	im.SetNRGBA(1, 0, color.NRGBA{120, 50, 60, 128})
+	var b bytes.Buffer
+	if err := png.Encode(&b, im); err != nil {
+		t.Fatal(err)
+	}
+	x.write("side.png", b.Bytes())
+	x.run("sheet", "", true)
+	copyImage, err := png.Decode(strings.NewReader(x.read("My page/photo-2.png")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copyImage.At(0, 0) != (color.NRGBA{}) || copyImage.At(1, 0) != im.At(1, 0) {
+		t.Fatal("unexpected PNG colors", copyImage.At(0, 0), copyImage.At(1, 0))
+	}
 }

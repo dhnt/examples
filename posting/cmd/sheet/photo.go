@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -50,6 +51,7 @@ func copyPhoto(src, folder string, index int) (string, string, error) {
 	if kind == "jpeg" {
 		err = jpeg.Encode(w, im, &jpeg.Options{Quality: 94})
 	} else {
+		clearTransparent(im)
 		err = png.Encode(w, im)
 	}
 	if closeErr := out.Close(); err == nil {
@@ -145,4 +147,29 @@ func upright(src image.Image, o int) image.Image {
 		}
 	}
 	return dst
+}
+
+// PNG stores straight alpha, so erasing a pixel need not erase its RGB.
+// Handle both decoder depths and indexed colors, including unused entries.
+func clearTransparent(im image.Image) {
+	switch p := im.(type) {
+	case *image.NRGBA:
+		for i := 0; i < len(p.Pix); i += 4 {
+			if p.Pix[i+3] == 0 {
+				clear(p.Pix[i : i+3])
+			}
+		}
+	case *image.NRGBA64:
+		for i := 0; i < len(p.Pix); i += 8 {
+			if p.Pix[i+6] == 0 && p.Pix[i+7] == 0 {
+				clear(p.Pix[i : i+6])
+			}
+		}
+	case *image.Paletted:
+		for i, c := range p.Palette {
+			if _, _, _, a := c.RGBA(); a == 0 {
+				p.Palette[i] = color.NRGBA{}
+			}
+		}
+	}
 }

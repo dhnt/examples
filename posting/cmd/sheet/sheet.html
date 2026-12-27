@@ -39,7 +39,7 @@ footer{margin-top:1.5rem;font-size:.9rem}
 <p>Use these copies from the same folder as this page. Saved location details have been removed.</p>
 <div class="photos">{{range .photos}}<figure><img src="{{.}}" alt="{{.}}"><figcaption>{{.}}</figcaption></figure>{{end}}</div>{{end}}
 <h2>After you approve</h2>
-<a href="{{.page}}" target="_blank" rel="noopener noreferrer">Open {{.site}} ↗</a>
+<a href="{{.page}}" target="_blank" rel="noopener noreferrer">Open {{.site}} ↗</a> <span>{{.host}}</span>
 <ol>{{range .steps}}<li>{{.}}</li>{{end}}</ol>
 <footer>Page and fields — {{.source}}<br>Steps — {{.steps_source}}<br>Text limit — {{if .limit}}{{.limit}} {{if .encoded}}characters after preparing the link{{else}}characters{{end}}{{else}}not checked{{end}}</footer>
 <script>

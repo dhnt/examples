@@ -3,7 +3,7 @@
 A trusted host sets POSTING_OWNER=true only for an authenticated owner and
 keeps the files private. Missing or other values deny all three verbs.
 Never take this decision, the recipe or the output path from a visitor.
-Run from this folder with Bashy and its managed Go toolchain.
+Use Bashy and its managed Go toolchain. Bundled recipes resolve beside the script.
 
     bashy posting.bsh sheet RECIPE PLACE DRAFT NEW_FOLDER [--json]
     bashy posting.bsh approve RECIPE PLACE DRAFT FOLDER [--json]
@@ -38,3 +38,10 @@ The first build needs Go 1.25 or later and the pinned Go Unicode tables
 for privacy checks. Once cached, no network is needed. Keep each image
 at or below 64 MiB and 50 megapixels. The page works locally with its
 adjacent photos. Only opening a site or filled link needs internet access.
+
+Read UTF-8 and UTF-16 with or without a byte order mark.
+Use LF for line breaks on the page and in the approval. Check each
+public field separately, including decoded link content. Allow dates and
+eight-digit link IDs. Never include source filenames in public text checks.
+Name the field and problem in a single sentence on refusal. Show the site
+host beside the button and clear fully transparent pixels in PNG copies.
