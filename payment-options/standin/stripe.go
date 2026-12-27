@@ -23,6 +23,8 @@ type Stripe struct {
 	Timeout, Lose, Refuse         string
 	Duplicate, Second, WrongTotal bool
 	Writes, Reads                 int
+	RefusalCode                   int
+	Live                          bool
 }
 
 func (s *Stripe) Counts() (int, int) { s.Lock(); defer s.Unlock(); return len(s.links), len(s.refunds) }
@@ -49,13 +51,13 @@ func (s *Stripe) Checkout(id string, address bool) string {
 	}
 	l["active"] = false
 	pi := fmt.Sprintf("pi_%d", len(s.sessions)+1)
-	s.sessions = append(s.sessions, row{"id": fmt.Sprintf("cs_%d", len(s.sessions)+1), "payment_link": id, "payment_intent": pi, "amount_total": s.prices[id], "currency": "usd", "status": "complete", "payment_status": "paid"})
+	s.sessions = append(s.sessions, row{"livemode": s.Live, "id": fmt.Sprintf("cs_%d", len(s.sessions)+1), "payment_link": id, "payment_intent": pi, "amount_total": s.prices[id], "currency": "usd", "status": "complete", "payment_status": "paid"})
 	return pi
 }
 func (s *Stripe) Open(id string) {
 	s.Lock()
 	defer s.Unlock()
-	s.sessions = append(s.sessions, row{"id": fmt.Sprintf("cs_%d", len(s.sessions)+1), "payment_link": id, "status": "open", "payment_status": "unpaid"})
+	s.sessions = append(s.sessions, row{"livemode": s.Live, "id": fmt.Sprintf("cs_%d", len(s.sessions)+1), "payment_link": id, "status": "open", "payment_status": "unpaid"})
 }
 func (s *Stripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Lock()
@@ -156,8 +158,16 @@ func (s *Stripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Writes++
 	key := r.Header.Get("Idempotency-Key")
 	f := r.PostForm
-	if key == "" || len(key) > 255 || s.Refuse == path {
+	if key == "" || len(key) > 255 {
 		w.WriteHeader(400)
+		return
+	}
+	if s.Refuse == path {
+		code := s.RefusalCode
+		if code == 0 {
+			code = 400
+		}
+		w.WriteHeader(code)
 		return
 	}
 	if s.replies == nil {
@@ -196,14 +206,14 @@ func (s *Stripe) write(path string, f url.Values) row {
 		amount, e := strconv.Atoi(f.Get("line_items[0][price_data][unit_amount]"))
 		const country = "shipping_address_collection[allowed_countries][0]"
 		ship := f.Has(country)
-		fields := 8
+		fields := 9
 		if ship {
 			fields++
 			if f.Get(country) != "US" {
 				return nil
 			}
 		}
-		if e != nil || amount < 50 || amount > 99999999 || len(f) != fields || f.Get("line_items[0][quantity]") != "1" || f.Get("line_items[0][price_data][currency]") != "usd" || strings.TrimSpace(f.Get("line_items[0][price_data][product_data][name]")) == "" || f.Get("restrictions[completed_sessions][limit]") != "1" || f.Get("inactive_message") != "Sold" || f.Get("metadata[reservation]") == "" || f.Get("metadata[request]") == "" {
+		if f.Get("metadata[shop]") == "" || e != nil || amount < 50 || amount > 99999999 || len(f) != fields || f.Get("line_items[0][quantity]") != "1" || f.Get("line_items[0][price_data][currency]") != "usd" || strings.TrimSpace(f.Get("line_items[0][price_data][product_data][name]")) == "" || f.Get("restrictions[completed_sessions][limit]") != "1" || f.Get("inactive_message") != "Sold" || f.Get("metadata[reservation]") == "" || f.Get("metadata[request]") == "" {
 			return nil
 		}
 		if s.prices == nil {
@@ -213,7 +223,7 @@ func (s *Stripe) write(path string, f url.Values) row {
 		id := fmt.Sprintf("plink_%d", len(s.links)+1)
 		s.prices[id] = amount
 		s.shipping[id] = ship
-		l := row{"id": id, "url": "https://checkout.invalid/" + id, "active": true, "metadata": row{"reservation": f.Get("metadata[reservation]"), "request": f.Get("metadata[request]")}}
+		l := row{"livemode": s.Live, "id": id, "url": "https://checkout.invalid/" + id, "active": true, "metadata": row{"shop": f.Get("metadata[shop]"), "reservation": f.Get("metadata[reservation]"), "request": f.Get("metadata[request]")}}
 		s.links = append(s.links, l)
 		return l
 	case strings.HasPrefix(path, "/v1/payment_links/"):
@@ -238,12 +248,12 @@ func (s *Stripe) write(path string, f url.Values) row {
 			}
 		}
 		amount, e := strconv.Atoi(f.Get("amount"))
-		if e != nil || amount < 1 || len(f) != 3 || f.Get("metadata[request]") == "" {
+		if e != nil || amount < 1 || len(f) != 4 || f.Get("metadata[shop]") == "" || f.Get("metadata[request]") == "" {
 			return nil
 		}
 		for _, v := range s.sessions {
 			if v["payment_intent"] == pi && v["amount_total"] == amount && v["payment_status"] == "paid" {
-				refund := row{"id": fmt.Sprintf("re_%d", len(s.refunds)+1), "payment_intent": pi, "amount": amount, "currency": "usd", "status": "succeeded"}
+				refund := row{"livemode": s.Live, "id": fmt.Sprintf("re_%d", len(s.refunds)+1), "payment_intent": pi, "amount": amount, "currency": "usd", "status": "succeeded", "metadata": row{"shop": f.Get("metadata[shop]"), "request": f.Get("metadata[request]")}}
 				s.refunds = append(s.refunds, refund)
 				return refund
 			}

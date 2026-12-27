@@ -22,6 +22,7 @@ request. Preserve the private payment-options journal in BASHY_HOME.
 ~~~go as go
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,7 @@ func options(raw string) (any, error) {
 type sale struct {
 	ID, Item, Mode string
 	Cents          int
+	Shop           string `json:",omitempty"`
 }
 
 func digest(x any) string { b, _ := json.Marshal(x); return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -162,7 +164,7 @@ type object struct {
 
 	ID, URL, Currency, Status string
 	Active                    *bool
-	Livemode                  bool
+	Livemode                  *bool
 	Metadata                  map[string]string
 	Link                      string `json:"payment_link"`
 	Payment                   string `json:"payment_intent"`
@@ -171,6 +173,22 @@ type object struct {
 	Amount                    int
 }
 
+type createRefusal struct{ error }
+
+type stripeError int
+
+func (code stripeError) Error() string {
+	reason := "Stripe refused the request."
+	switch code {
+	case 403:
+		reason = "Stripe refused: the key may not perform this operation."
+	case 409:
+		reason = "Stripe reported a conflicting request. Check again."
+	case 429:
+		reason = "Stripe received too many requests. Try again later."
+	}
+	return fmt.Sprintf("Stripe HTTP %d. %s", code, reason)
+}
 func (a api) request(path string, form url.Values, key string, out any) error {
 	method := "GET"
 	if form != nil {
@@ -193,6 +211,9 @@ func (a api) request(path string, form url.Values, key string, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return stripeError(resp.StatusCode)
+		}
 		return fmt.Errorf("Stripe HTTP %d: %w", resp.StatusCode, unknown)
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -216,7 +237,7 @@ func (a api) list(path string, q url.Values) ([]object, error) {
 			return nil, invalid
 		}
 		for _, o := range page.Data {
-			if o.Livemode || !identifier.MatchString(o.ID) {
+			if (o.Livemode == nil && path != "refunds" || o.Livemode != nil && *o.Livemode) || !identifier.MatchString(o.ID) {
 				return nil, invalid
 			}
 		}
@@ -247,6 +268,7 @@ func (s sale) form() url.Values {
 		"line_items[0][price_data][product_data][name]": {s.Item}, "line_items[0][price_data][unit_amount]": {strconv.Itoa(s.Cents)},
 		"restrictions[completed_sessions][limit]": {"1"}, "inactive_message": {"Sold"},
 		"metadata[reservation]": {s.ID}, "metadata[request]": {digest(s)}}
+	f.Set("metadata[shop]", s.Shop)
 	if s.Mode == "shipping" {
 		f.Set("shipping_address_collection[allowed_countries][0]", "US")
 	}
@@ -284,7 +306,7 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 	if verb == "list" {
 		out := []result{}
 		for _, l := range links {
-			if l.Metadata["reservation"] != "" && l.Active != nil {
+			if l.Metadata["shop"] == s.Shop && l.Metadata["reservation"] != "" && l.Active != nil {
 				state := "inactive"
 				if *l.Active {
 					state = "active"
@@ -299,6 +321,12 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 		if v.Metadata["reservation"] != s.ID {
 			continue
 		}
+		if v.Metadata["shop"] != s.Shop {
+			if v.Metadata["shop"] == "" {
+				return nil, errors.New("legacy link has no shop identifier: owner review required")
+			}
+			continue
+		}
 		if v.Metadata["request"] != digest(s) || l.ID != "" && l.ID != v.ID {
 			return nil, errors.New("conflicting reservation: owner review required")
 		}
@@ -306,14 +334,21 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 	}
 	path := filepath.Join(dir, "link-"+s.ID)
 	prior, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) || err == nil && string(prior) != digest(s) {
+	if err != nil && !os.IsNotExist(err) || err == nil && !strings.HasPrefix(digest(s), string(prior)) {
 		return nil, unknown
 	}
 	if l.ID == "" {
+		// A crash can leave only a prefix of the digest. The completed lookup
+		// above decides whether an attempt without a response made a link.
 		if err == nil {
-			return nil, unknown
+			if e = os.Remove(path); e != nil {
+				return nil, unknown
+			}
+			if verb == "create" {
+				return result{Status: "inactive"}, nil
+			}
 		}
-		if verb == "deactivate" {
+		if verb == "deactivate" || verb == "status" {
 			return result{Status: "inactive"}, nil
 		}
 		if verb != "create" {
@@ -323,10 +358,20 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 			return nil, e
 		}
 		if e = a.request("payment_links", s.form(), digest(s), &l); e != nil {
+			var code stripeError
+			if errors.As(e, &code) && code != 409 && code != 408 {
+				if os.Remove(path) != nil {
+					return nil, unknown
+				}
+				if code == 403 {
+					e = errors.New("Stripe HTTP 403. Stripe refused: the key may not create payment links.")
+				}
+				return nil, createRefusal{e}
+			}
 			return nil, e
 		}
 	}
-	if l.Livemode || !strings.HasPrefix(l.ID, "plink_") || !identifier.MatchString(l.ID) || l.Active == nil || l.Metadata["request"] != digest(s) || l.Metadata["reservation"] != s.ID {
+	if l.Livemode == nil || *l.Livemode || !strings.HasPrefix(l.ID, "plink_") || !identifier.MatchString(l.ID) || l.Active == nil || l.Metadata["shop"] != s.Shop || l.Metadata["request"] != digest(s) || l.Metadata["reservation"] != s.ID {
 		return nil, invalid
 	}
 	if verb == "deactivate" && *l.Active {
@@ -334,7 +379,7 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 		if e = a.request("payment_links/"+l.ID, url.Values{"active": {"false"}}, digest("close"+l.ID), &closed); e != nil {
 			return nil, e
 		}
-		if closed.ID != l.ID || closed.Livemode || closed.Active == nil || *closed.Active {
+		if closed.ID != l.ID || closed.Livemode == nil || *closed.Livemode || closed.Active == nil || *closed.Active {
 			return nil, unknown
 		}
 		l.Active = closed.Active
@@ -357,7 +402,7 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 				if e = a.request("checkout/sessions/"+v.ID+"/expire", url.Values{}, digest("expire"+v.ID), &expired); e != nil {
 					return nil, e
 				}
-				if expired.ID != v.ID || expired.Status != "expired" {
+				if expired.ID != v.ID || expired.Livemode == nil || *expired.Livemode || expired.Status != "expired" {
 					return nil, unknown
 				}
 			}
@@ -386,7 +431,7 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 		if e = a.request("payment_links/"+l.ID+"?expand%5B%5D=line_items", nil, "", &current); e != nil {
 			return nil, e
 		}
-		if current.ID != l.ID || current.Livemode || current.Active == nil || !*current.Active || current.Metadata["request"] != digest(s) || current.Restrictions.Completed.Limit != 1 || len(current.Lines.Data) != 1 || current.Lines.More {
+		if current.ID != l.ID || current.Livemode == nil || *current.Livemode || current.Active == nil || !*current.Active || current.Metadata["shop"] != s.Shop || current.Metadata["reservation"] != s.ID || current.Metadata["request"] != digest(s) || current.Restrictions.Completed.Limit != 1 || len(current.Lines.Data) != 1 || current.Lines.More {
 			return nil, invalid
 		}
 		line := current.Lines.Data[0]
@@ -418,6 +463,7 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 		q.Del("starting_after")
 		q.Set("amount", strconv.Itoa(s.Cents))
 		q.Set("metadata[request]", d)
+		q.Set("metadata[shop]", s.Shop)
 		var refund object
 		if e = a.request("refunds", q, d, &refund); e != nil {
 			return r, e
@@ -425,7 +471,7 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 		rows = append(rows, refund)
 	}
 	for _, v := range rows {
-		if v.Livemode || v.Payment != r.Payment || v.Amount != s.Cents || v.Currency != "usd" || !identifier.MatchString(v.ID) || !strings.HasPrefix(v.ID, "re_") || r.Refund != "" && r.Refund != v.ID {
+		if v.Livemode != nil && *v.Livemode || v.Payment != r.Payment || v.Amount != s.Cents || v.Currency != "usd" || !identifier.MatchString(v.ID) || !strings.HasPrefix(v.ID, "re_") || r.Refund != "" && r.Refund != v.ID {
 			return r, invalid
 		}
 		r.Refund = v.ID
@@ -445,7 +491,10 @@ func run(verb, id, amount, item, mode, pi string) (any, error) {
 		return options(id)
 	}
 	cents, e := strconv.Atoi(amount)
-	s := sale{id, item, mode, cents}
+	s := sale{id, item, mode, cents, os.Getenv("PAYMENT_SHOP")}
+	if s.Shop != "" && !identifier.MatchString(s.Shop) {
+		return nil, invalid
+	}
 	if verb != "list" {
 		if !identifier.MatchString(id) || e != nil || cents < 50 || cents > 99999999 || !plain(item) || mode != "pickup" && mode != "shipping" {
 			return nil, errors.New("check reservation, USD cents, item and pickup or shipping")
@@ -472,20 +521,14 @@ func run(verb, id, amount, item, mode, pi string) (any, error) {
 	} else if !regexp.MustCompile("^rk_test_[A-Za-z0-9]+$").MatchString(a.key) {
 		return nil, errors.New("use secret exec with a restricted test credential")
 	}
-	if verb == "create" || verb == "refund" {
-		key, e := s.approve(verb, pi, a.base)
-		if e != nil {
-			return nil, e
-		}
-		if key != "" {
-			return result{Status: "pending", Approval: key}, nil
-		}
-	}
 	home := os.Getenv("BASHY_HOME")
 	if home == "" {
 		home = filepath.Join(os.Getenv("HOME"), ".bashy")
 	}
 	dir := filepath.Join(home, "payment-options", digest(a.base))
+	if s.Shop != "" {
+		dir = filepath.Join(dir, "shop-"+s.Shop)
+	}
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
@@ -497,16 +540,48 @@ func run(verb, id, amount, item, mode, pi string) (any, error) {
 	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); e != nil {
 		return nil, e
 	}
+	// Standalone callers keep their shop identity in the locked private journal.
+	if s.Shop == "" {
+		path := filepath.Join(dir, "shop-id")
+		saved, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			s.Shop = rand.Text()
+			staging := path + ".new"
+			if err = os.WriteFile(staging, []byte(s.Shop), 0600); err != nil {
+				return nil, err
+			}
+			if err = os.Rename(staging, path); err != nil {
+				return nil, err
+			}
+		} else if err != nil || !identifier.Match(saved) {
+			return nil, errors.New("cannot read shop identifier")
+		} else {
+			s.Shop = string(saved)
+		}
+	}
+	if verb == "create" || verb == "refund" {
+		key, e := s.approve(verb, pi, a.base)
+		if e != nil {
+			return nil, e
+		}
+		if key != "" {
+			return result{Status: "pending", Approval: key}, nil
+		}
+	}
 	return a.resolve(s, verb, pi, dir)
 }
 func Run(verb, id, amount, item, mode, pi string) (string, error) {
 	out, e := run(verb, id, amount, item, mode, pi)
 	if e != nil {
-		return "", e
+		var refused createRefusal
+		out = struct {
+			Error         string `json:"error"`
+			CreateRefused bool   `json:"create_refused,omitempty"`
+		}{e.Error(), errors.As(e, &refused)}
 	}
 	b, e := json.Marshal(out)
 	if key := os.Getenv("PAYMENT_KEY"); key != "" && strings.Contains(string(b), key) {
-		return "", invalid
+		return `{"error":"Unexpected payment response."}`, nil
 	}
 	return string(b), e
 }
@@ -521,4 +596,7 @@ verb=${1:-} id=${2:-} amount=${3:-} item=${4:-} mode=${5:-} pi=${6:-}
 [ "$#" -le 6 ] || exit 2
 out := go.Run(verb, id, amount, item, mode, pi)
 [ "$?" -eq 0 ] && [ -n "$out" ] || exit 1
+case "$out" in
+  '{"error":'*) printf '%s\n' "$out" >&2; exit 1 ;;
+esac
 printf '%s\n' "$out"

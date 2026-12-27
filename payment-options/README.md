@@ -19,8 +19,10 @@ JSON array argument to replace the defaults. For example,
 
 Render text and labels as text. A Stripe option comes only from an active
 reservation. Keep its URL between the owner and buyer. Use the same private
-BASHY_HOME and Stripe sandbox throughout. Use globally unique reservation
-IDs across stores. Never reuse one after a refund or cancellation.
+BASHY_HOME and Stripe sandbox throughout. The standalone command saves a
+random shop ID in its private journal. For storefront orders, export
+`PAYMENT_SHOP` using the `ShopID` from the store’s data file. Each link
+belongs to that shop and reservation. Use a new order ID for each sale.
 
 ## Owner walkthrough in Stripe test mode
 
@@ -29,7 +31,7 @@ IDs across stores. Never reuse one after a refund or cancellation.
    prices, Checkout Sessions write for reading and expiring sessions, and
    refund access (Charges and refunds write). Leave unrelated resources off.
    Check the Dashboard's request log if permissions need adjustment.
-2. Save it through the vault prompt, outside any recorded session.
+2. Sign in to dhnt. The vault is a dhnt cloud service and keeps the restricted key there. Save it through the private vault prompt.
    `bashy ask --name PAYMENT_KEY --stdout | bashy secret set payment-options/stripe`
 3. Define this shell function in your terminal.
 

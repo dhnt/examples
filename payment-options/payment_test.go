@@ -1,11 +1,16 @@
 package payment
 
 import (
+	"fmt"
 	"github.com/qiangli/bashy/examples/payment-options/standin"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -66,7 +71,7 @@ func TestCases1To4(t *testing.T) {
 	run("status", true, `"status":"paid"`)
 	t.Setenv("DECISION", "pending")
 	run("refund", true, "pending")
-	files, _ := filepath.Glob(filepath.Join(os.Getenv("BASHY_HOME"), "payment-*"))
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("BASHY_HOME"), "payment-[a-f0-9]*"))
 	count := 0
 	for _, path := range files {
 		if b, e := os.ReadFile(path); e == nil {
@@ -124,7 +129,7 @@ func TestFailedDeactivationHidesLink(t *testing.T) {
 	s.Lock()
 	s.Refuse = "/v1/payment_links/plink_1"
 	s.Unlock()
-	invoke(t, false, "unknown", "deactivate", "held", "500", "Lamp", "pickup")
+	invoke(t, false, "400", "deactivate", "held", "500", "Lamp", "pickup")
 	invoke(t, false, "unknown", "status", "held", "500", "Lamp", "pickup")
 	s.Lock()
 	s.Refuse = ""
@@ -139,7 +144,7 @@ func TestFailedDeactivationHidesLink(t *testing.T) {
 func TestApprovalBinding(t *testing.T) {
 	s := standin.Install(t, "")
 	invoke(t, true, "pending", "create", "hold", "500", "Lamp", "pickup")
-	files, _ := filepath.Glob(filepath.Join(os.Getenv("BASHY_HOME"), "payment-*"))
+	files, _ := filepath.Glob(filepath.Join(os.Getenv("BASHY_HOME"), "payment-[a-f0-9]*"))
 	if len(files) != 1 {
 		t.Fatal("missing decision")
 	}
@@ -157,18 +162,18 @@ func TestApprovalBinding(t *testing.T) {
 	}
 }
 
-func TestUnresolvedAttempt(t *testing.T) {
+func TestFirstRefusalAllowsCancellation(t *testing.T) {
 	s := standin.Install(t, "")
 	t.Setenv("DECISION", "allow")
 	s.Lock()
 	s.Refuse = "/v1/payment_links"
 	s.Unlock()
-	invoke(t, false, "unknown", "create", "hold", "500", "Lamp", "pickup")
+	invoke(t, false, "400", "create", "hold", "500", "Lamp", "pickup")
 	s.Lock()
 	s.Refuse = ""
 	s.Unlock()
 	s.Evict()
-	invoke(t, false, "unknown", "create", "hold", "500", "Lamp", "pickup")
+	invoke(t, true, "inactive", "deactivate", "hold", "500", "Lamp", "pickup")
 	if writes(s) != 1 || calls(s) != 3 {
 		t.Fatal("missing lookup or repeated POST")
 	}
@@ -176,3 +181,97 @@ func TestUnresolvedAttempt(t *testing.T) {
 
 func calls(s *standin.Stripe) int  { s.Lock(); defer s.Unlock(); return s.Reads + s.Writes }
 func writes(s *standin.Stripe) int { s.Lock(); defer s.Unlock(); return s.Writes }
+
+func TestShopIsolation(t *testing.T) {
+	s := standin.Install(t, "")
+	t.Setenv("DECISION", "allow")
+	t.Setenv("PAYMENT_SHOP", "first")
+	invoke(t, true, "active", "create", "same", "500", "Lamp", "pickup")
+	s.Checkout("plink_1", false)
+	t.Setenv("PAYMENT_SHOP", "second")
+	invoke(t, true, "inactive", "status", "same", "500", "Lamp", "pickup")
+	invoke(t, true, "plink_2", "create", "same", "500", "Lamp", "pickup")
+}
+
+func TestInterruptedCreate(t *testing.T) {
+	s := standin.Install(t, "")
+	var offline atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if offline.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		s.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+	t.Setenv("PAYMENT_FIXTURE", proxy.URL)
+	t.Setenv("DECISION", "allow")
+	s.Refuse = "/v1/payment_links"
+	s.RefusalCode = 503
+	invoke(t, false, "503", "create", "hold", "500", "Lamp", "pickup")
+	s.Lock()
+	s.Refuse = ""
+	s.Unlock()
+	offline.Store(true)
+	invoke(t, false, "503", "status", "hold", "500", "Lamp", "pickup")
+	offline.Store(false)
+	invoke(t, true, "inactive", "create", "hold", "500", "Lamp", "pickup")
+	if writes(s) != 1 {
+		t.Fatal("reconciliation sent a new POST")
+	}
+	invoke(t, true, "inactive", "deactivate", "hold", "500", "Lamp", "pickup")
+}
+
+func TestRetryableRefusalsAndMode(t *testing.T) {
+	s := standin.Install(t, "")
+	t.Setenv("DECISION", "allow")
+	for _, code := range []int{409, 429} {
+		s.Lock()
+		s.Refuse = "/v1/payment_links"
+		s.RefusalCode = code
+		s.Unlock()
+		invoke(t, false, strconv.Itoa(code), "create", "hold", "500", "Lamp", "pickup")
+		invoke(t, true, "inactive", "status", "hold", "500", "Lamp", "pickup")
+	}
+	s.Lock()
+	s.Live = true
+	s.Refuse = ""
+	s.Unlock()
+	invoke(t, false, "owner review", "create", "hold", "500", "Lamp", "pickup")
+}
+
+func TestPartialJournalMark(t *testing.T) {
+	s := standin.Install(t, "")
+	t.Setenv("DECISION", "allow")
+	s.Refuse = "/v1/payment_links"
+	s.RefusalCode = 503
+	invoke(t, false, "503", "create", "partial", "500", "Lamp", "pickup")
+	var marker string
+	err := filepath.WalkDir(os.Getenv("BASHY_HOME"), func(path string, d os.DirEntry, err error) error {
+		if d.Name() == "link-partial" {
+			marker = path
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Truncate(marker, 0); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, true, "inactive", "deactivate", "partial", "500", "Lamp", "pickup")
+}
+
+func TestMissingLinkMode(t *testing.T) {
+	s := standin.Install(t, "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, r)
+		w.WriteHeader(rec.Code)
+		fmt.Fprint(w, strings.ReplaceAll(rec.Body.String(), `"livemode":false,`, ""))
+	}))
+	defer server.Close()
+	t.Setenv("PAYMENT_FIXTURE", server.URL)
+	t.Setenv("DECISION", "allow")
+	invoke(t, false, "owner review", "create", "mode", "500", "Lamp", "pickup")
+}
