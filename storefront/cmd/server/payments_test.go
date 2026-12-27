@@ -152,14 +152,32 @@ func TestSmallStripeOnlyOrder(t *testing.T) {
 	}
 }
 
-func TestTestPaymentLabel(t *testing.T) {
+func TestManualPaymentInStripeTestMode(t *testing.T) {
 	s := manualShop(t)
 	s.pay.stripe = "test"
 	s.catalog.Items[1].Price = 12
-	w := request(s.handler(), "POST", "/order", browserOrder(), false)
-	for _, body := range []string{w.Body.String(), request(s.handler(), "GET", "/staff", nil, true).Body.String()} {
-		if !strings.Contains(body, "TEST, no money received") {
-			t.Error("missing test label")
+	h := s.handler()
+	id := newReservationID()
+	f := url.Values{"id": {id}, "max_cents": {"24"}, "name": {"Buyer"}, "contact": {"placeholder"}, "qty_lamp": {"2"}}
+	request(h, "POST", "/api/orders", f, false)
+	w := request(h, "POST", "/staff/orders/payment", url.Values{"id": {id}, "token": {s.pickupCloseToken()}, "action": {"confirm"}}, true)
+	if w.Code != 303 {
+		t.Fatal(w.Code, w.Body)
+	}
+	receipt := request(h, "POST", "/api/orders", f, false).Body.String()
+	staff := request(h, "GET", "/staff", nil, true).Body.String()
+	// Simulate a manual payment saved by the previous version.
+	s.records.Orders[0].Receipt.TestNotice = testNotice
+	if err := s.save(s.records); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openShop(testShop, filepath.Dir(s.file), "test-passcode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{receipt, staff, request(reopened.handler(), "GET", "/staff", nil, true).Body.String()} {
+		if strings.Contains(body, testNotice) {
+			t.Error("manual payment has the Stripe test label")
 		}
 	}
 }

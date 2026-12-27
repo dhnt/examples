@@ -115,6 +115,14 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <button name="action" value="confirm">Confirm payment received</button>
 <button name="action" value="cancel">Cancel reservation</button>
 {{end}}</form>
+{{if and (eq .Status "open") $pay.CanRelease}}
+<form method="post" action="staff/orders/payment">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="token" value="{{$.CloseToken}}">
+<label><input type="checkbox" name="closed_unpaid" value="yes" required> I closed the Stripe link and its open sessions and verified that no payment was received.</label>
+<button name="action" value="release">Release reservation by hand</button>
+</form>
+{{end}}
 {{end}}{{end}}
 {{if or (and (not $pay) (eq .Status "open")) (eq .Status "paid")}}
 <form method="post" action="staff/orders/close">

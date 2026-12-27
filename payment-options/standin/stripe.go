@@ -24,7 +24,7 @@ type Stripe struct {
 	Duplicate, Second, WrongTotal bool
 	Writes, Reads                 int
 	RefusalCode                   int
-	Live                          bool
+	Live, HideLinks               bool
 }
 
 func (s *Stripe) Counts() (int, int) { s.Lock(); defer s.Unlock(); return len(s.links), len(s.refunds) }
@@ -53,6 +53,13 @@ func (s *Stripe) Checkout(id string, address bool) string {
 	pi := fmt.Sprintf("pi_%d", len(s.sessions)+1)
 	s.sessions = append(s.sessions, row{"livemode": s.Live, "id": fmt.Sprintf("cs_%d", len(s.sessions)+1), "payment_link": id, "payment_intent": pi, "amount_total": s.prices[id], "currency": "usd", "status": "complete", "payment_status": "paid"})
 	return pi
+}
+
+// CloseLink models an owner closing the link in their Stripe dashboard.
+func (s *Stripe) CloseLink(id string) {
+	s.Lock()
+	defer s.Unlock()
+	s.link(id)["active"] = false
 }
 func (s *Stripe) Open(id string) {
 	s.Lock()
@@ -97,7 +104,9 @@ func (s *Stripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		switch path {
 		case "/v1/payment_links":
-			rows = append(rows, s.links...)
+			if !s.HideLinks {
+				rows = append(rows, s.links...)
+			}
 		case "/v1/checkout/sessions":
 			if s.link(q.Get("payment_link")) == nil {
 				w.WriteHeader(400)

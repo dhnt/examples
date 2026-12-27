@@ -133,8 +133,8 @@ func openShop(source fs.FS, data, passcode string) (*shop, error) {
 				s.records.ShopID = newReservationID()
 				migrated = true
 			}
-			if o.Payment.Stripe == "test" && o.Receipt.TestNotice == "" {
-				o.Receipt.TestNotice = testNotice
+			if notice := o.Payment.testNotice(); o.Receipt.TestNotice != notice {
+				o.Receipt.TestNotice = notice
 				migrated = true
 			}
 			if (o.Total < 50 || o.Total > 99999999) && o.Payment.Unavailable == "" {

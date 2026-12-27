@@ -46,6 +46,12 @@ type paymentRecord struct {
 	Started     bool   `json:",omitempty"`
 }
 
+const linkAccountMismatch = "The key belongs to another Stripe account than this link. Put the old key back, or close the link in Stripe and then release the order by hand."
+
+func (p paymentRecord) CanRelease() bool {
+	return p.Reference == "" && p.Warning == linkAccountMismatch
+}
+
 type paymentReply struct {
 	Status, Payment string
 	Option          *paymentOption
@@ -80,7 +86,11 @@ func runPayment(shopID, mode string, out any, args ...string) error {
 				CreateRefused bool `json:"create_refused"`
 			}
 			if json.Unmarshal(line, &failure) == nil && publicPaymentError(failure.Error) {
-				err := errors.New(failure.Error)
+				message := failure.Error
+				if message == "unknown result: check Stripe and retry the same request to reconcile" {
+					message = "Payment uncertain, so check Stripe before retrying this request."
+				}
+				err := errors.New(message)
 				if failure.CreateRefused && len(args) > 0 && args[0] == "create" {
 					return createRefusal{err}
 				}
@@ -89,13 +99,22 @@ func runPayment(shopID, mode string, out any, args ...string) error {
 		}
 	}
 	if e != nil || json.Unmarshal(b, out) != nil {
-		return errors.New("payment-options failed")
+		return errors.New("The payment check failed, so review the order on Staff and try again.")
 	}
 	return nil
 }
 
 func publicPaymentError(message string) bool {
-	if message == "legacy link has no shop identifier: owner review required" {
+	switch message {
+	case linkAccountMismatch,
+		"The Stripe link has conflicting reservation details that need owner review.",
+		"The Stripe payment total does not match the order total.",
+		"The Stripe payment currency does not match the order currency.",
+		"Stripe reported a second payment for this order.",
+		"Stripe returned an unexpected result that needs owner review.",
+		"unknown result: check Stripe and retry the same request to reconcile",
+		"Payment uncertain, so check Stripe before retrying this request.",
+		"legacy link has no shop identifier: owner review required":
 		return true
 	}
 	if !strings.HasPrefix(message, "Stripe HTTP ") {
@@ -153,6 +172,13 @@ func (s *shop) configurePayments() error {
 const stripeAmountNotice = "Stripe accepts order totals from $0.50 to $999,999.99."
 const testNotice = "TEST, no money received"
 
+func (p paymentRecord) testNotice() string {
+	if p.Stripe == "test" && strings.HasPrefix(p.Reference, "pi_") {
+		return testNotice
+	}
+	return ""
+}
+
 func (s *shop) preparePayment(w http.ResponseWriter, o *order) bool {
 	if s.pay == nil {
 		return true
@@ -168,9 +194,6 @@ func (s *shop) preparePayment(w http.ResponseWriter, o *order) bool {
 		}
 		if s.records.ShopID == "" {
 			s.records.ShopID = newReservationID()
-		}
-		if p.Stripe == "test" {
-			o.Receipt.TestNotice = testNotice
 		}
 	}
 	o.Payment = p
@@ -264,6 +287,10 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		return view, nil
 	}
 	p, r := *o.Payment, *o.Receipt
+	manualRelease := action == "release"
+	if manualRelease && (r.Status != "open" || !p.CanRelease()) {
+		return view, errors.New("Only a held order with a missing Stripe link can be released by hand.")
+	}
 	lateConfirm := r.Status == "expired" && action == "confirm"
 	if !lateConfirm && r.Status != "open" && r.Status != "paid" && r.Status != "refund_pending" {
 		view.MessageForBuyer = "Order " + r.Status
@@ -285,7 +312,7 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		view.MessageForBuyer = "Paid"
 		return view, nil
 	}
-	if r.Status == "open" && !time.Now().Before(p.Expires) {
+	if r.Status == "open" && !manualRelease && !time.Now().Before(p.Expires) {
 		if action == "confirm" {
 			expired, e := s.settle(id, "expired")
 			if e != nil || expired.Status != "expired" {
@@ -324,6 +351,11 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 			return s.settle(id, "expired")
 		}
 	}
+	if manualRelease && err != nil && err.Error() == linkAccountMismatch {
+		// The owner attested that the link and any open sessions are closed
+		// and that no payment was received. Keep the Stripe journal intact.
+		err = nil
+	}
 	if r.Status == "refund_pending" && reply.Status == "paid" {
 		err = errors.New("refund missing")
 	}
@@ -339,7 +371,7 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 	case err != nil:
 		p.Warning = "Payment uncertain. Check Stripe for a second payment or open link before releasing stock. Retry from Staff."
 		if publicPaymentError(err.Error()) {
-			p.Warning = err.Error() + " " + p.Warning
+			p.Warning = err.Error()
 		}
 		if action == "check" {
 			p.Started = true
@@ -353,12 +385,12 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		r.Status = "paid"
 		p.Reference = "owner"
 		view.MessageForBuyer = "Paid"
-	case action == "cancel" || action == "expired":
-		r.Status = action
-		if action == "cancel" {
-			r.Status = "cancelled"
-		}
-		view.MessageForBuyer = "Reservation " + r.Status
+	case action == "cancel" || manualRelease:
+		r.Status = "cancelled"
+		view.MessageForBuyer = "Reservation cancelled"
+	case action == "expired":
+		r.Status = "expired"
+		view.MessageForBuyer = "Reservation expired"
 	default:
 		p.Started = reply.Status == "active"
 		view.MessageForBuyer = p.Unavailable
@@ -371,7 +403,8 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 			view.MessageForBuyer = "Waiting for the owner to approve Pay now. Refresh after approval."
 		}
 	}
-	if p != *o.Payment || r.Status != o.Receipt.Status {
+	r.TestNotice = p.testNotice()
+	if p != *o.Payment || r.Status != o.Receipt.Status || r.TestNotice != o.Receipt.TestNotice {
 		next := s.records
 		next.Orders = slices.Clone(next.Orders)
 		next.Orders[i].Payment = &p
@@ -413,8 +446,12 @@ func (s *shop) ownerPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PostForm.Get("action")
-	if action != "check" && action != "confirm" && action != "cancel" {
+	if action != "check" && action != "confirm" && action != "cancel" && action != "release" {
 		http.Error(w, "Choose a payment action.", 400)
+		return
+	}
+	if action == "release" && r.PostForm.Get("closed_unpaid") != "yes" {
+		http.Error(w, "Confirm that the Stripe link and its open sessions are closed and no payment was received.", 400)
 		return
 	}
 	s.mu.Lock()
@@ -424,7 +461,7 @@ func (s *shop) ownerPayment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 409)
 		return
 	}
-	if action == "confirm" && v.Status != "paid" || action == "cancel" && v.Status != "cancelled" && v.Status != "expired" {
+	if action == "confirm" && v.Status != "paid" || (action == "cancel" || action == "release") && v.Status != "cancelled" && v.Status != "expired" {
 		http.Error(w, "Order is "+v.Status+". Review the payment on Staff.", 409)
 		return
 	}

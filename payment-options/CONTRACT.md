@@ -17,8 +17,10 @@ Reload test for the store — replaying a browser or API reservation preserves i
 * [Limits, closed message and shipping](https://docs.stripe.com/payment-links/customize) and [allowed countries](https://docs.stripe.com/api/payment-link/create.md?query=shipping_address_collection). Limit completed sessions to one. A completion alone does not prove payment.
 * [Link metadata and active flag](https://docs.stripe.com/api/payment-link/object), [list and paginate](https://docs.stripe.com/api/payment-link/list), [deactivate](https://docs.stripe.com/api/payment-link/update). The [v1 idempotency cache](https://docs.stripe.com/api/idempotent_requests) can forget a key after 24 hours and rejects changed parameters on reuse. Keep a durable intent before sending. A definite refusal clears it. After
   an uncertain result, check every page of links for this shop and order.
-  A successful lookup that finds no link clears the intent. A failed lookup
-  keeps it for the next check.
+  A successful lookup that finds no link clears an intent without a link ID.
+  Save the link ID as soon as the create response or reconciliation identifies
+  it. If a later lookup omits that ID, keep the journal and report the account
+  mismatch. A failed lookup keeps the intent for the next check.
 * [List sessions by link](https://docs.stripe.com/api/checkout/sessions/list), [session fields](https://docs.stripe.com/api/checkout/sessions/object), [expire open sessions](https://docs.stripe.com/api/checkout/sessions/expire). A completed unpaid session requires owner attention.
 * [Refund by PaymentIntent](https://docs.stripe.com/api/refunds/create) rejects an invalid or already fully refunded payment. [List by intent](https://docs.stripe.com/api/refunds/list) and check [refund status](https://docs.stripe.com/api/refunds/object) for success.
 

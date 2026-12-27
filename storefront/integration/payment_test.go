@@ -249,3 +249,80 @@ func TestFirstLinkRefusal(t *testing.T) {
 		t.Fatal("reservation held")
 	}
 }
+
+func TestMissingKnownLinkHoldsStock(t *testing.T) {
+	t.Setenv("STOREFRONT_HOLD", "8s")
+	s, base := start(t, "fixture")
+	id := strings.Repeat("d", 64)
+	f := url.Values{"id": {id}, "name": {"Buyer"}, "contact": {"placeholder"}, "qty_lamp": {"2"}, "max_cents": {"4800"}}
+	if receipt := page(t, base, "/api/orders", f, false); !strings.Contains(receipt, "plink_1") {
+		t.Fatal(receipt)
+	}
+	s.Lock()
+	s.HideLinks = true
+	s.Unlock()
+	staff := page(t, base, "/staff", nil, true)
+	form := url.Values{"id": {id}, "action": {"cancel"}, "token": {field(t, staff, "token")}}
+	post := func(owner bool) (int, string) {
+		t.Helper()
+		r, _ := http.NewRequest("POST", base+"/staff/orders/payment", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if owner {
+			r.SetBasicAuth("staff", "fixture")
+		}
+		resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := post(true); code != 409 || !strings.Contains(body, "The key belongs to another Stripe account than this link.") {
+		t.Fatalf("cancel: %d %s", code, body)
+	}
+	time.Sleep(9 * time.Second)
+	page(t, base, "/api/orders", f, false) // Replay after expiry to reconcile the hold.
+	staff = page(t, base, "/staff", nil, true)
+	if !strings.Contains(staff, "Release reservation by hand") || strings.Contains(page(t, base, "/", nil, false), `name="qty_lamp"`) {
+		t.Fatal("expiry released stock or omitted the recovery action")
+	}
+	form.Set("action", "release")
+	if code, _ := post(true); code < 400 {
+		t.Fatal("release without attestation")
+	}
+	s.CloseLink("plink_1")
+	form.Set("closed_unpaid", "yes")
+	if code, _ := post(false); code < 400 {
+		t.Fatal("release without owner sign-in")
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		code, body := post(true)
+		if code == 303 {
+			break
+		}
+		if code != 409 || !strings.Contains(body, "payment check in progress") || time.Now().After(deadline) {
+			t.Fatalf("manual release: %d %s", code, body)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(page(t, base, "/", nil, false), `name="qty_lamp"`) {
+		t.Fatal("owner release did not return stock")
+	}
+}
+
+func TestWrongStripeTotal(t *testing.T) {
+	s, base := start(t, "fixture")
+	id := strings.Repeat("e", 64)
+	f := url.Values{"id": {id}, "name": {"Buyer"}, "contact": {"placeholder"}, "qty_lamp": {"2"}, "max_cents": {"4800"}}
+	page(t, base, "/api/orders", f, false)
+	s.Checkout("plink_1", false)
+	s.Lock()
+	s.WrongTotal = true
+	s.Unlock()
+	page(t, base, "/api/orders", f, false)
+	staff := page(t, base, "/staff", nil, true)
+	if !strings.Contains(staff, "The Stripe payment total does not match the order total.") || strings.Contains(staff, "payment-options failed") {
+		t.Fatal("Staff did not show the total mismatch")
+	}
+}

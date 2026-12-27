@@ -147,7 +147,8 @@ func (s sale) approve(verb, pi, target string) (string, error) {
 type api struct{ base, key string }
 
 var unknown = errors.New("unknown result: check Stripe and retry the same request to reconcile")
-var invalid = errors.New("unexpected Stripe result: owner review required")
+var invalid = errors.New("Stripe returned an unexpected result that needs owner review.")
+var linkAccountMismatch = errors.New("The key belongs to another Stripe account than this link. Put the old key back, or close the link in Stripe and then release the order by hand.")
 
 type object struct {
 	Lines struct {
@@ -285,6 +286,20 @@ func mark(path, body string) error {
 	_, e = f.WriteString(body)
 	return errors.Join(e, f.Sync(), f.Close())
 }
+// Replace the original intent atomically so a failed write leaves it intact.
+func rememberLink(path, request, id string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".link-")
+	if err != nil {
+		return unknown
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(request + "\n" + id)
+	if errors.Join(err, f.Sync(), f.Close()) != nil || os.Rename(f.Name(), path) != nil {
+		return unknown
+	}
+	return nil
+}
+
 func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 	cancelled := filepath.Join(dir, "cancelled-"+s.ID)
 	_, cancelErr := os.Stat(cancelled)
@@ -316,8 +331,19 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 		}
 		return out, nil
 	}
+	path := filepath.Join(dir, "link-"+s.ID)
+	prior, err := os.ReadFile(path)
+	requestDigest := digest(s)
+	savedDigest, savedID, known := strings.Cut(string(prior), "\n")
+	if err != nil && !os.IsNotExist(err) || !strings.HasPrefix(requestDigest, savedDigest) ||
+		known && (savedDigest != requestDigest || !strings.HasPrefix(savedID, "plink_") || !identifier.MatchString(savedID)) {
+		return nil, unknown
+	}
 	var l object
 	for _, v := range links {
+		if known && v.ID == savedID && (v.Metadata["reservation"] != s.ID || v.Metadata["shop"] != s.Shop) {
+			return nil, errors.New("The Stripe link has conflicting reservation details that need owner review.")
+		}
 		if v.Metadata["reservation"] != s.ID {
 			continue
 		}
@@ -327,17 +353,15 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 			}
 			continue
 		}
-		if v.Metadata["request"] != digest(s) || l.ID != "" && l.ID != v.ID {
-			return nil, errors.New("conflicting reservation: owner review required")
+		if v.Metadata["request"] != requestDigest || l.ID != "" && l.ID != v.ID || known && v.ID != savedID {
+			return nil, errors.New("The Stripe link has conflicting reservation details that need owner review.")
 		}
 		l = v
 	}
-	path := filepath.Join(dir, "link-"+s.ID)
-	prior, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) || err == nil && !strings.HasPrefix(digest(s), string(prior)) {
-		return nil, unknown
-	}
 	if l.ID == "" {
+		if known {
+			return nil, linkAccountMismatch
+		}
 		// A crash can leave only a prefix of the digest. The completed lookup
 		// above decides whether an attempt without a response made a link.
 		if err == nil {
@@ -354,10 +378,10 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 		if verb != "create" {
 			return nil, errors.New("reservation link missing")
 		}
-		if e = mark(path, digest(s)); e != nil {
+		if e = mark(path, requestDigest); e != nil {
 			return nil, e
 		}
-		if e = a.request("payment_links", s.form(), digest(s), &l); e != nil {
+		if e = a.request("payment_links", s.form(), requestDigest, &l); e != nil {
 			var code stripeError
 			if errors.As(e, &code) && code != 409 && code != 408 {
 				if os.Remove(path) != nil {
@@ -371,7 +395,16 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 			return nil, e
 		}
 	}
-	if l.Livemode == nil || *l.Livemode || !strings.HasPrefix(l.ID, "plink_") || !identifier.MatchString(l.ID) || l.Active == nil || l.Metadata["shop"] != s.Shop || l.Metadata["request"] != digest(s) || l.Metadata["reservation"] != s.ID {
+	if !strings.HasPrefix(l.ID, "plink_") || !identifier.MatchString(l.ID) {
+		return nil, invalid
+	}
+	if !known {
+		if err := rememberLink(path, requestDigest, l.ID); err != nil {
+			return nil, err
+		}
+	}
+	if l.Livemode == nil || *l.Livemode || l.Active == nil ||
+		l.Metadata["shop"] != s.Shop || l.Metadata["request"] != requestDigest || l.Metadata["reservation"] != s.ID {
 		return nil, invalid
 	}
 	if verb == "deactivate" && *l.Active {
@@ -408,11 +441,17 @@ func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
 			}
 			continue
 		}
-		if v.Status != "complete" || v.Paid != "paid" || v.Currency != "usd" || v.Total != s.Cents || !strings.HasPrefix(v.Payment, "pi_") || !identifier.MatchString(v.Payment) {
+		if v.Status != "complete" || v.Paid != "paid" || !strings.HasPrefix(v.Payment, "pi_") || !identifier.MatchString(v.Payment) {
 			return nil, invalid
 		}
+		if v.Total != s.Cents {
+			return nil, errors.New("The Stripe payment total does not match the order total.")
+		}
+		if v.Currency != "usd" {
+			return nil, errors.New("The Stripe payment currency does not match the order currency.")
+		}
 		if r.Payment != "" && r.Payment != v.Payment {
-			return nil, errors.New("second payment: owner review required")
+			return nil, errors.New("Stripe reported a second payment for this order.")
 		}
 		r.Status = "paid"
 		r.Payment = v.Payment

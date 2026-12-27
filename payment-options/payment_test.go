@@ -62,6 +62,14 @@ func TestCases1To4(t *testing.T) {
 	run("create", true, "https://checkout.invalid/plink_1")
 	run("create", true, "plink_1")
 	run("status", true, "active")
+	s.Lock()
+	s.HideLinks = true
+	s.Unlock()
+	run("status", false, "The key belongs to another Stripe account than this link.")
+	s.Lock()
+	s.HideLinks = false
+	s.Unlock()
+	run("status", true, "plink_1")
 	if s.Checkout("plink_1", false) != "pi_1" || s.Checkout("plink_1", false) != "Sold" {
 		t.Fatal("link limit")
 	}
@@ -104,7 +112,7 @@ func TestCases1To4(t *testing.T) {
 	s.Lock()
 	s.WrongTotal = true
 	s.Unlock()
-	run("status", false, "owner review")
+	run("status", false, "The Stripe payment total does not match the order total.")
 	invoke(t, true, "plink_2", "create", "basket2", "1500", "Basket", "shipping")
 	if s.Checkout("plink_2", false) != "address mismatch" || s.Checkout("plink_2", true) != "pi_2" {
 		t.Fatal("shipping")

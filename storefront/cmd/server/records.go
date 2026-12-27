@@ -179,6 +179,10 @@ func (s *shop) deleteAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v, err := s.settle(id, "cancel")
+		if err != nil && publicPaymentError(err.Error()) {
+			http.Error(w, err.Error(), 409)
+			return
+		}
 		if err != nil || v.Status != "cancelled" && v.Status != "expired" {
 			http.Error(w, "Stock retained. Review the payment and link on Staff.", 409)
 			return

@@ -216,6 +216,13 @@ over goods. Resolve open orders and close links before disabling Stripe,
 changing sandbox or stopping the shop. Links may still take payment while
 the shop is offline. Keep a single server process per data directory.
 
+If the current key cannot see a known link, restore the original key and retry.
+Alternatively, open the original Stripe sandbox, close the link, expire any
+open Checkout Sessions, and verify that no payment was received. Then, as the
+owner, confirm those steps on **Staff** and select **Release reservation by
+hand**. The test-payment label applies to Stripe payments in test mode. Owner
+confirmations of cash, Zelle, PayPal or Venmo record real money.
+
 Run `go test ./...` here and `go test -v` in `storefront/integration` in the
 examples checkout. The latter runs the server and Bash# skill with a local
 approval delegate and Stripe stand-in. It cannot verify real permissions,
