@@ -1,0 +1,18 @@
+{
+  "site": "Facebook Marketplace",
+  "official": {"status": "not checked", "source": "not checked"},
+  "places": {
+    "item": {
+      "name": "Item for sale",
+      "page": "https://www.facebook.com/marketplace/",
+      "fields": ["title", "price", "text", "photos"],
+      "steps": [
+        "Click Create new listing, then Item for sale.",
+        "Copy the title and price. Paste the text into Description. Choose the matching category and condition.",
+        "Add the listed photos in order. Check the public location and audience.",
+        "Click Next if shown. Review the preview before you click Publish."
+      ],
+      "source": "not checked"
+    }
+  }
+}

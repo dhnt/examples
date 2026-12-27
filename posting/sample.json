@@ -1,0 +1,7 @@
+{
+  "title": "Reading chair",
+  "price": "$25",
+  "text": "Blue fabric, good condition. See the link for details.",
+  "link": "https://example.org/items/chair",
+  "photos": ["chair-front.jpg", "chair-side.jpg"]
+}

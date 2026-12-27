@@ -1,0 +1,34 @@
+{
+  "site": "Nextdoor",
+  "official": {
+    "status": "needs approval",
+    "source": "https://developer.nextdoor.com/reference/sharing-availability"
+  },
+  "places": {
+    "event": {
+      "name": "Neighborhood feed · garage sale",
+      "page": "https://nextdoor.com/sharekit/",
+      "fields": ["text"],
+      "share": "sharekit",
+      "encoded_limit": 3500,
+      "source": "https://developer.nextdoor.com/reference/share-plugin",
+      "steps": [
+        "Open the filled link below after approval. If it does not work, open Nextdoor, click Post and paste the text.",
+        "Add the listed photos. Check who can see the post and compare the preview with this sheet.",
+        "Click Post only when everything matches."
+      ],
+      "steps_source": "not checked"
+    },
+    "item": {
+      "name": "For Sale and Free",
+      "page": "https://nextdoor.com/",
+      "fields": ["title", "price", "text", "photos"],
+      "steps": [
+        "Click For Sale and Free, then select the option to list an item.",
+        "Enter the title and price. Paste the text into the description and add the listed photos.",
+        "Check the location and audience. Review everything before clicking Post."
+      ],
+      "source": "not checked"
+    }
+  }
+}
