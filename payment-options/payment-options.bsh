@@ -1,0 +1,524 @@
+#!/usr/bin/env -S bashy --bashsharp
+~~~skill as guide
+---
+name: payment-options
+description: Offer cash or pasted payment details and manage one approved Stripe test link per reservation.
+---
+    bashy payment-options options '[{"kind":"cash","label":"Cash","text":"Pay at pickup"}]'
+    bashy payment-options list
+    bashy payment-options create RESERVATION CENTS ITEM pickup
+    bashy payment-options status RESERVATION CENTS ITEM pickup
+    bashy payment-options deactivate RESERVATION CENTS ITEM pickup
+    bashy payment-options refund RESERVATION CENTS ITEM pickup PAYMENT_INTENT
+
+Use shipping instead of pickup for a US shipping address. Include the flat charge
+in the USD total. Use a unique opaque reservation ID. Never include buyer data.
+Scope the restricted test key with `bashy secret exec payment-options/stripe=PAYMENT_KEY -- bashy payment-options ...`.
+For pending, have the owner review the approval key and repeat the identical
+command after approval. For unknown results check Stripe and repeat only that
+request. Preserve the private payment-options journal in BASHY_HOME.
+~~~
+
+~~~go as go
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+type option struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	Link  string `json:"link,omitempty"`
+	Text  string `json:"text,omitempty"`
+}
+
+func plain(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= 500 && strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
+}
+func https(raw string) bool {
+	u, e := url.Parse(raw)
+	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "\\ \t\r\n")
+}
+func options(raw string) (any, error) {
+	if raw == "" {
+		return []option{{Kind: "cash", Label: "Cash", Text: "Pay in cash when you pick up."}}, nil
+	}
+	var opts []option
+	if json.Unmarshal([]byte(raw), &opts) != nil || opts == nil {
+		return nil, errors.New("expected an array of payment options")
+	}
+	seen := map[string]bool{}
+	for _, o := range opts {
+		valid := false
+		switch o.Kind {
+		case "cash", "zelle":
+			valid = o.Link == "" && plain(o.Text)
+		case "paypal", "venmo":
+			valid = o.Text == "" && https(o.Link) || o.Link == "" && plain(o.Text)
+		}
+		if !valid || !plain(o.Label) || seen[o.Kind] {
+			return nil, errors.New("check option kind, label and HTTPS link or plain text")
+		}
+		seen[o.Kind] = true
+	}
+	return opts, nil
+}
+
+type sale struct {
+	ID, Item, Mode string
+	Cents          int
+}
+
+func digest(x any) string { b, _ := json.Marshal(x); return fmt.Sprintf("%x", sha256.Sum256(b)) }
+func (s sale) approve(verb, pi, target string) (string, error) {
+	d := digest([]any{verb, s, pi, target})
+	key := "payment-" + d
+	title := fmt.Sprintf("%s USD %d.%02d | %s | %s | reservation %s", verb, s.Cents/100, s.Cents%100, s.Item, s.Mode, s.ID)
+	if target != "https://api.stripe.com" {
+		title += " | stand-in"
+	} else {
+		title += " | Stripe test"
+	}
+	if pi != "" {
+		title += " | payment " + pi
+	}
+	call := func(args ...string) ([]byte, error) {
+		c := exec.Command("bashy", append([]string{"approve"}, args...)...)
+		c.Env = []string{}
+		for _, v := range os.Environ() {
+			if !strings.HasPrefix(v, "PAYMENT_KEY=") {
+				c.Env = append(c.Env, v)
+			}
+		}
+		return c.Output()
+	}
+	show := func() ([]byte, error) { return call("show", "key:"+key, "--json") }
+	b, e := show()
+	ref := "digest:sha256:" + d
+	if e != nil || len(b) == 0 {
+		if _, e = call("request", "--json", "--kind", "decision", "--risk", "money", "--title", title, "--key", key, "--option", "yes", "--option", "no", "--recommend", "no", "--ref", ref); e != nil {
+			return "", errors.New("could not request owner approval")
+		}
+		b, e = show()
+	}
+	var v struct {
+		Source, State string
+		Need          struct {
+			Key, Kind, Title string
+			Refs, Risk       []string
+		}
+		Decision struct {
+			Option string `json:"option_id"`
+		}
+	}
+	if e != nil || json.Unmarshal(b, &v) != nil {
+		return "", errors.New("cannot read approval")
+	}
+	n := v.Need
+	if v.Source != "needs" || n.Kind != "decision" || n.Title != title || n.Key != key || len(n.Refs) != 1 || n.Refs[0] != ref || len(n.Risk) != 1 || n.Risk[0] != "money" {
+		return "", errors.New("approval mismatch")
+	}
+	if v.State == "pending" {
+		return key, nil
+	}
+	if v.State != "allow" || (v.Decision.Option != "" && v.Decision.Option != "yes") {
+		return "", errors.New("owner declined")
+	}
+	return "", nil
+}
+
+type api struct{ base, key string }
+
+var unknown = errors.New("unknown result: check Stripe and retry the same request to reconcile")
+var invalid = errors.New("unexpected Stripe result: owner review required")
+
+type object struct {
+	Lines struct {
+		Data []object
+		More bool `json:"has_more"`
+	} `json:"line_items"`
+	Quantity     int
+	Restrictions struct {
+		Completed struct{ Limit int } `json:"completed_sessions"`
+	}
+	Shipping *struct {
+		Countries []string `json:"allowed_countries"`
+	} `json:"shipping_address_collection"`
+
+	ID, URL, Currency, Status string
+	Active                    *bool
+	Livemode                  bool
+	Metadata                  map[string]string
+	Link                      string `json:"payment_link"`
+	Payment                   string `json:"payment_intent"`
+	Paid                      string `json:"payment_status"`
+	Total                     int    `json:"amount_total"`
+	Amount                    int
+}
+
+func (a api) request(path string, form url.Values, key string, out any) error {
+	method := "GET"
+	if form != nil {
+		method = "POST"
+	}
+	r, e := http.NewRequest(method, a.base+"/v1/"+path, strings.NewReader(form.Encode()))
+	if e != nil {
+		return invalid
+	}
+	r.SetBasicAuth(a.key, "")
+	r.Header.Set("Stripe-Version", "2026-12-16.endive")
+	if form != nil {
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Idempotency-Key", key)
+	}
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, e := client.Do(r)
+	if e != nil {
+		return unknown
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Stripe HTTP %d: %w", resp.StatusCode, unknown)
+	}
+	b, e := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if e != nil || json.Unmarshal(b, out) != nil {
+		return unknown
+	}
+	return nil
+}
+func (a api) list(path string, q url.Values) ([]object, error) {
+	var all []object
+	q.Set("limit", "100")
+	for {
+		var page struct {
+			Data []object
+			More *bool `json:"has_more"`
+		}
+		if e := a.request(path+"?"+q.Encode(), nil, "", &page); e != nil {
+			return nil, e
+		}
+		if page.Data == nil || page.More == nil {
+			return nil, invalid
+		}
+		for _, o := range page.Data {
+			if o.Livemode || !identifier.MatchString(o.ID) {
+				return nil, invalid
+			}
+		}
+		all = append(all, page.Data...)
+		if !*page.More {
+			return all, nil
+		}
+		if len(page.Data) == 0 || len(all) > 100000 || all[len(all)-1].ID == q.Get("starting_after") {
+			return nil, invalid
+		}
+		q.Set("starting_after", all[len(all)-1].ID)
+	}
+}
+
+var identifier = regexp.MustCompile("^[A-Za-z0-9_-]{1,100}$")
+
+type result struct {
+	Status   string  `json:"status"`
+	Link     string  `json:"link,omitempty"`
+	Option   *option `json:"option,omitempty"`
+	Payment  string  `json:"payment,omitempty"`
+	Refund   string  `json:"refund,omitempty"`
+	Approval string  `json:"approval_key,omitempty"`
+}
+
+func (s sale) form() url.Values {
+	f := url.Values{"line_items[0][quantity]": {"1"}, "line_items[0][price_data][currency]": {"usd"},
+		"line_items[0][price_data][product_data][name]": {s.Item}, "line_items[0][price_data][unit_amount]": {strconv.Itoa(s.Cents)},
+		"restrictions[completed_sessions][limit]": {"1"}, "inactive_message": {"Sold"},
+		"metadata[reservation]": {s.ID}, "metadata[request]": {digest(s)}}
+	if s.Mode == "shipping" {
+		f.Set("shipping_address_collection[allowed_countries][0]", "US")
+	}
+	return f
+}
+
+// A marker survives response loss and remote idempotency cache eviction.
+// Never issue another POST for an unresolved intent.
+func mark(path, body string) error {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return unknown
+	}
+	_, e = f.WriteString(body)
+	return errors.Join(e, f.Sync(), f.Close())
+}
+func (a api) resolve(s sale, verb, pi, dir string) (any, error) {
+	cancelled := filepath.Join(dir, "cancelled-"+s.ID)
+	_, cancelErr := os.Stat(cancelled)
+	if cancelErr == nil {
+		if verb == "create" {
+			return nil, errors.New("reservation cancelled")
+		}
+	} else if !os.IsNotExist(cancelErr) {
+		return nil, unknown
+	} else if verb == "deactivate" {
+		if err := mark(cancelled, digest(s)); err != nil {
+			return nil, err
+		}
+	}
+	links, e := a.list("payment_links", url.Values{})
+	if e != nil {
+		return nil, e
+	}
+	if verb == "list" {
+		out := []result{}
+		for _, l := range links {
+			if l.Metadata["reservation"] != "" && l.Active != nil {
+				state := "inactive"
+				if *l.Active {
+					state = "active"
+				}
+				out = append(out, result{Status: state, Link: l.ID})
+			}
+		}
+		return out, nil
+	}
+	var l object
+	for _, v := range links {
+		if v.Metadata["reservation"] != s.ID {
+			continue
+		}
+		if v.Metadata["request"] != digest(s) || l.ID != "" && l.ID != v.ID {
+			return nil, errors.New("conflicting reservation: owner review required")
+		}
+		l = v
+	}
+	path := filepath.Join(dir, "link-"+s.ID)
+	prior, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) || err == nil && string(prior) != digest(s) {
+		return nil, unknown
+	}
+	if l.ID == "" {
+		if err == nil {
+			return nil, unknown
+		}
+		if verb == "deactivate" {
+			return result{Status: "inactive"}, nil
+		}
+		if verb != "create" {
+			return nil, errors.New("reservation link missing")
+		}
+		if e = mark(path, digest(s)); e != nil {
+			return nil, e
+		}
+		if e = a.request("payment_links", s.form(), digest(s), &l); e != nil {
+			return nil, e
+		}
+	}
+	if l.Livemode || !strings.HasPrefix(l.ID, "plink_") || !identifier.MatchString(l.ID) || l.Active == nil || l.Metadata["request"] != digest(s) || l.Metadata["reservation"] != s.ID {
+		return nil, invalid
+	}
+	if verb == "deactivate" && *l.Active {
+		var closed object
+		if e = a.request("payment_links/"+l.ID, url.Values{"active": {"false"}}, digest("close"+l.ID), &closed); e != nil {
+			return nil, e
+		}
+		if closed.ID != l.ID || closed.Livemode || closed.Active == nil || *closed.Active {
+			return nil, unknown
+		}
+		l.Active = closed.Active
+	}
+	r := result{Status: "inactive", Link: l.ID}
+	sessions, e := a.list("checkout/sessions", url.Values{"payment_link": {l.ID}})
+	if e != nil {
+		return nil, e
+	}
+	for _, v := range sessions {
+		if v.Link != l.ID {
+			return nil, invalid
+		}
+		if v.Status == "expired" {
+			continue
+		}
+		if v.Status == "open" && v.Paid == "unpaid" {
+			if verb == "deactivate" {
+				var expired object
+				if e = a.request("checkout/sessions/"+v.ID+"/expire", url.Values{}, digest("expire"+v.ID), &expired); e != nil {
+					return nil, e
+				}
+				if expired.ID != v.ID || expired.Status != "expired" {
+					return nil, unknown
+				}
+			}
+			continue
+		}
+		if v.Status != "complete" || v.Paid != "paid" || v.Currency != "usd" || v.Total != s.Cents || !strings.HasPrefix(v.Payment, "pi_") || !identifier.MatchString(v.Payment) {
+			return nil, invalid
+		}
+		if r.Payment != "" && r.Payment != v.Payment {
+			return nil, errors.New("second payment: owner review required")
+		}
+		r.Status = "paid"
+		r.Payment = v.Payment
+	}
+	if verb == "refund" && (pi == "" || r.Payment != pi) {
+		return nil, errors.New("payment mismatch")
+	}
+	if r.Payment != "" {
+		return a.refunds(s, r, verb == "refund", dir)
+	}
+	if *l.Active {
+		if cancelErr == nil {
+			return nil, unknown
+		}
+		var current object
+		if e = a.request("payment_links/"+l.ID+"?expand%5B%5D=line_items", nil, "", &current); e != nil {
+			return nil, e
+		}
+		if current.ID != l.ID || current.Livemode || current.Active == nil || !*current.Active || current.Metadata["request"] != digest(s) || current.Restrictions.Completed.Limit != 1 || len(current.Lines.Data) != 1 || current.Lines.More {
+			return nil, invalid
+		}
+		line := current.Lines.Data[0]
+		ship := current.Shipping
+		if line.Total != s.Cents || line.Quantity != 1 || line.Currency != "usd" || (ship != nil) != (s.Mode == "shipping") || ship != nil && (len(ship.Countries) != 1 || ship.Countries[0] != "US") {
+			return nil, invalid
+		}
+		l.URL = current.URL
+		if !https(l.URL) {
+			return nil, invalid
+		}
+		r.Status = "active"
+		r.Option = &option{Kind: "stripe", Label: "Pay now", Link: l.URL}
+	}
+	return r, nil
+}
+func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
+	q := url.Values{"payment_intent": {r.Payment}}
+	rows, e := a.list("refunds", q)
+	if e != nil {
+		return r, e
+	}
+	if len(rows) == 0 && send {
+		d := digest([]any{"refund", s, r.Payment})
+		if e = mark(filepath.Join(dir, "refund-"+r.Payment), d); e != nil {
+			return r, e
+		}
+		q.Del("limit")
+		q.Del("starting_after")
+		q.Set("amount", strconv.Itoa(s.Cents))
+		q.Set("metadata[request]", d)
+		var refund object
+		if e = a.request("refunds", q, d, &refund); e != nil {
+			return r, e
+		}
+		rows = append(rows, refund)
+	}
+	for _, v := range rows {
+		if v.Livemode || v.Payment != r.Payment || v.Amount != s.Cents || v.Currency != "usd" || !identifier.MatchString(v.ID) || !strings.HasPrefix(v.ID, "re_") || r.Refund != "" && r.Refund != v.ID {
+			return r, invalid
+		}
+		r.Refund = v.ID
+		switch v.Status {
+		case "succeeded":
+			r.Status = "refunded"
+		case "pending", "requires_action":
+			r.Status = "refund_pending"
+		default:
+			return r, invalid
+		}
+	}
+	return r, nil
+}
+func run(verb, id, amount, item, mode, pi string) (any, error) {
+	if verb == "options" {
+		return options(id)
+	}
+	cents, e := strconv.Atoi(amount)
+	s := sale{id, item, mode, cents}
+	if verb != "list" {
+		if !identifier.MatchString(id) || e != nil || cents < 50 || cents > 99999999 || !plain(item) || mode != "pickup" && mode != "shipping" {
+			return nil, errors.New("check reservation, USD cents, item and pickup or shipping")
+		}
+		switch verb {
+		case "refund":
+			if !identifier.MatchString(pi) || !strings.HasPrefix(pi, "pi_") {
+				return nil, invalid
+			}
+		case "create", "status", "deactivate":
+			if pi != "" {
+				return nil, invalid
+			}
+		default:
+			return nil, errors.New("unknown payment verb")
+		}
+	}
+	a := api{"https://api.stripe.com", os.Getenv("PAYMENT_KEY")}
+	if fake := os.Getenv("PAYMENT_FIXTURE"); fake != "" {
+		if !regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]+$`).MatchString(fake) || a.key != "" {
+			return nil, errors.New("fixture requires loopback and no credential")
+		}
+		a = api{fake, "stand-in"}
+	} else if !regexp.MustCompile("^rk_test_[A-Za-z0-9]+$").MatchString(a.key) {
+		return nil, errors.New("use secret exec with a restricted test credential")
+	}
+	if verb == "create" || verb == "refund" {
+		key, e := s.approve(verb, pi, a.base)
+		if e != nil {
+			return nil, e
+		}
+		if key != "" {
+			return result{Status: "pending", Approval: key}, nil
+		}
+	}
+	home := os.Getenv("BASHY_HOME")
+	if home == "" {
+		home = filepath.Join(os.Getenv("HOME"), ".bashy")
+	}
+	dir := filepath.Join(home, "payment-options", digest(a.base))
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	lock, e := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); e != nil {
+		return nil, e
+	}
+	return a.resolve(s, verb, pi, dir)
+}
+func Run(verb, id, amount, item, mode, pi string) (string, error) {
+	out, e := run(verb, id, amount, item, mode, pi)
+	if e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(out)
+	if key := os.Getenv("PAYMENT_KEY"); key != "" && strings.Contains(string(b), key) {
+		return "", invalid
+	}
+	return string(b), e
+}
+~~~
+
+case "$1" in
+  --skill|--help|-h)
+    sed -n '/^~~~skill as guide$/,/^~~~$/p' "${BASH_SOURCE[0]}" | sed '1d;$d'
+    exit 0 ;;
+esac
+verb=${1:-} id=${2:-} amount=${3:-} item=${4:-} mode=${5:-} pi=${6:-}
+[ "$#" -le 6 ] || exit 2
+out := go.Run(verb, id, amount, item, mode, pi)
+[ "$?" -eq 0 ] && [ -n "$out" ] || exit 1
+printf '%s\n' "$out"
