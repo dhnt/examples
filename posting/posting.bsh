@@ -1,4 +1,152 @@
 #!/usr/bin/env -S bashy --bashsharp
-set -euo pipefail
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-exec python3 "$here/posting.py" "$@"
+~~~skill as guide
+---
+name: posting
+description: Prepare a private posting sheet for Facebook Marketplace or Nextdoor and record owner approval.
+---
+Only an authenticated owner's host may set POSTING_OWNER=true.
+Run bashy posting sheet RECIPE PLACE DRAFT NEW_FOLDER [--json].
+Use recipes/marketplace.json item or recipes/nextdoor.json item or event.
+See sample.json for the draft. Put JPEG and PNG files beside the draft
+and list their filenames in photos. Keep all files private.
+
+Show the owner the page and ask if they approve the exact place, text and
+photos. Only after explicit confirmation run approve with the same arguments
+and APPROVE on standard input. Use check to verify a saved approval.
+For any change, make a new sheet and ask again. Never publish or sign in.
+~~~
+set -eu
+umask 077
+fail() { printf '%s\n' "$1" >&2; exit 2; }
+runner=${BASH:-${BASHY_SELF:-bashy}}
+here=$(dirname -- "$0")
+usage='Use posting sheet, approve or check followed by the site file, place, draft and folder, with optional --json.'
+case "${1:-}" in
+    help|-h|--help) printf '%s\n' "$usage"; exit 0 ;;
+    sheet|approve|check) verb=$1 ;;
+    *) fail "$usage" ;;
+esac
+[ "${POSTING_OWNER:-}" = true ] || fail 'Only the owner can open this page.'
+json=
+if [ "$#" = 6 ] && [ "$6" = --json ]; then json=yes
+elif [ "$#" != 5 ]; then fail "$usage"; fi
+site=$2 place=$3 draft=$4 folder=$5
+case "$folder" in
+    /*|?:/*|?:\\*|\\\\*) ;;
+    *) folder=$PWD/$folder ;;
+esac
+page=$folder/sheet.html
+record=$folder/approval.json
+work=$(mktemp -d) || fail 'Make room for temporary files and try again.'
+trap 'rm -rf -- "$work"' EXIT
+jq_bashy() { "$runner" jq "$@"; }
+
+# Validate the entire site description, including unused places. No commands,
+# custom redirects or credentials are part of this format.
+jq_bashy -es --arg place "$place" '
+ def shape($required; $optional):
+   type=="object" and (($required-keys)==[]) and ((keys-$required-$optional)==[]);
+ def plain: type=="string" and test("[^\\p{Z}\\s]") and (test("\\p{C}")|not);
+ def page: plain and test("^https://([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/[A-Za-z0-9_./~-]*)?$");
+ def source: .=="not checked" or page;
+ def form:
+   shape(["name","page","fields","steps","source"];["steps_source","share","encoded_limit","limit"])
+   and (.name|plain) and (.page|page) and (.source|source)
+   and ((has("steps_source")|not) or (.steps_source|source))
+   and (.steps|type=="array" and length>0 and all(.[];plain))
+   and (.fields|type=="array" and index("text")!=null and (.-["title","price","text","photos"]==[]))
+   and ((has("share")|not) or (.share=="sharekit" and .page=="https://nextdoor.com/sharekit/" and .encoded_limit==3500))
+   and ([.limit?,.encoded_limit?]|map(select(.!=null))|length<=1)
+   and (all(to_entries[]|select(.key=="limit" or .key=="encoded_limit")|.value;
+          type=="number" and .>0 and .==floor));
+ def site:
+   shape(["site","official","places"];[]) and (.site|plain)
+   and (.official|shape(["status","source"];[]) and (.source|source)
+        and (.status=="not checked" or .status=="needs approval" or .status=="unavailable" or .status=="available"))
+   and (.places|type=="object" and has($place) and all(keys[];plain) and all(.[];form));
+ def draft:
+   shape(["title","text","link"];["price","photos"]) and (.link|page)
+   and (.title|plain) and ((has("price")|not) or (.price|plain))
+   and (.text|type=="string" and (gsub("\n";" ")|plain))
+   and all(.title,.text,(.price//"");contains("://")|not);
+ def photos:
+   ((has("photos")|not) or (.photos|type=="array" and all(.[];plain and test("^[\\p{L}\\p{N}_ -]+\\.(?i:jpe?g|png)$"))));
+ if length!=2 or (.[0]|site|not) or (.[1]|draft|not) then false
+ elif (.[1]|photos|not) then {bad_photo:true}
+ else
+   .[0] as $s | .[1] as $d | $s.places[$place] as $f |
+   (reduce ["title","price"][] as $k ({prefix:""};
+     if $d[$k]==null then .
+     elif ($f.fields|index($k))!=null then .[$k]=$d[$k]
+     else .prefix+=($d[$k]+"\n") end)) +
+   {site:$s.site,place:$place,destination:$f.name,page:$f.page,steps:$f.steps,
+    source:$f.source,steps_source:($f.steps_source//$f.source),
+    limit:($f.limit//$f.encoded_limit),encoded:($f|has("encoded_limit")),
+    text:$d.text,suffix:("\n\n"+$d.link),photos:($d.photos//[])}
+   + (if $f.share then {share:$f.share} else {} end)
+ end' -- "$site" "$draft" > "$work/fields" 2>/dev/null ||
+    fail 'Check the site, place and public draft, and remove any extra links.'
+
+if jq_bashy -e '.bad_photo' "$work/fields" >/dev/null; then
+    fail 'Choose a readable JPEG or PNG photo beside the draft and list just its filename.'
+fi
+
+helper=$work/render.exe
+export BASHY_ADAPTER_INPROC=1
+"$runner" go build -C "$here" -o "$helper" ./cmd/sheet ||
+    fail 'Set up the Bashy Go tools and try again.'
+
+# Check normalized text, but preserve the original spelling in the final copy.
+jq_bashy -r '(.title//""),(.price//""),.prefix,.text,.suffix,.photos[]' "$work/fields" > "$work/raw"
+"$helper" normalize < "$work/raw" > "$work/plain"
+jq_bashy -Res '
+  test("@|://.+://|(?:[\\p{Nd}][\\s.+()/-]*){7}|\\b[\\p{Nd}]+\\s+(?:[\\p{L}\\p{N}_\\x27.-]+\\s+){1,5}(?:street|st|road|rd|avenue|ave|boulevard|blvd|drive|dr|lane|ln|way|court|ct|circle|cir|place|pl|terrace|ter|highway|hwy|parkway|pkwy|trail|trl|loop)\\b|\\b(?:paypal|venmo|zelle|cash\\s*app|iban|routing number|bank account|card number)\\b";"i")|not
+' "$work/plain" >/dev/null ||
+    fail 'Remove possible home address, phone, email or payment details first.'
+
+mkdir "$work/out"
+"$helper" "$draft" "$work/out" < "$work/fields" > "$work/preview" || exit 2
+approved=false
+if [ "$verb" = sheet ]; then
+    mkdir -- "$folder" && cp -- "$work/out/"* "$folder/" ||
+        fail 'Choose a new folder where you can save the page.'
+else
+    for f in "$work/out/"*; do
+        "$runner" cmp -s "$f" "$folder/$(basename -- "$f")" ||
+            fail 'The page or photos changed. Review a new page before approving.'
+    done
+    if [ "$verb" = check ]; then
+        "$runner" cmp -s "$work/preview" "$record" ||
+            fail 'Review and approve this page first.'
+        approved=true
+    else
+        reply=
+        IFS= read -r reply || :
+        if [ "$reply" = APPROVE ]; then
+            (set -C; cat "$work/preview" > "$record") 2>/dev/null ||
+                fail 'Approval was not saved. Choose a new folder and review the page again.'
+            approved=true
+        fi
+    fi
+fi
+if [ "$json" ]; then
+    jq_bashy -n --arg page "$page" --argjson approved "$approved" --arg verb "$verb" \
+        --slurpfile preview "$work/preview" '
+        {page:$page,approved:$approved} +
+        (if $approved and $verb=="approve" and $preview[0].share=="sharekit"
+         then {share_url:($preview[0].page+"?source=bashy&body="+($preview[0].text|@uri))}
+         else {} end)'
+elif [ "$verb" = sheet ]; then
+    case "$page" in
+        "${HOME:-.}"/?*) printf 'In your home folder, double-click "%s" to review your post.' "${page#"$HOME"/}" ;;
+        *) printf 'Double-click "%s" to review your post.' "$page" ;;
+    esac
+    printf ' Tell your assistant if you approve before opening the site.\n'
+elif [ "$approved" = false ]; then
+    printf 'Stopped without approval.\n'
+elif [ "$verb" = check ]; then
+    printf 'This page matches your approval.\n'
+else
+    printf 'Approval saved. Nothing was posted.\n'
+    jq_bashy -r 'select(.share=="sharekit") | .page+"?source=bashy&body="+(.text|@uri)' "$work/preview"
+fi

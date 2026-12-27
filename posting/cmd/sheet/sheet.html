@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="revision" content="{{.revision}}">
+<title>Review your post · {{.site}}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:2rem 5%;max-width:52rem;background:#f4f6f3;color:#1b332f;font:1.03rem/1.55 system-ui,sans-serif;overflow-wrap:anywhere}
+h1,h2,p,figure{margin:0 0 .6rem}
+h1{font: bold 2.25rem/1.15 Georgia,serif}
+h2{margin-top:1.6rem;font-size:1.2rem}
+aside,section{padding:1rem 1.2rem;border-radius:.8rem;margin:.8rem 0}
+aside{background:#fff1d5;color:#593605}
+section{background:white;border:1px solid #dae2dc;display:grid;grid-template-columns:1fr auto;gap:.3rem 1rem;align-items:center}
+section div{grid-column:1/-1;white-space:pre-wrap;min-width:0;user-select:all}
+button,a{display:inline-block;background:#126056;color:white;padding:.6rem 1rem;font:bold .95rem system-ui;border:0;border-radius:.5rem;text-decoration:none;cursor:pointer}
+button{background:#e5f2ee;color:#10524a}
+button:hover,a:hover{filter:brightness(.91)}
+.photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(12rem,100%),1fr));gap:1rem}
+img{width:100%;height:13rem;object-fit:contain;background:#e6ebe5;border-radius:.6rem}
+li{padding:.25rem}
+li::marker{font-weight:bold;color:#126056}
+footer{margin-top:1.5rem;font-size:.9rem}
+</style>
+</head>
+<body>
+<header><p>Review your post</p><h1>{{.site}}</h1><p>{{.destination}}</p></header>
+<aside>Keep your home address, phone number, email and payment details private. Check the link and look for visible addresses in the photos.</aside>
+<p>Nothing has been posted. Review the words and photos, then tell your assistant if you approve. If anything changes, ask for a new page.</p>
+{{if .title}}<section><strong>Title</strong><button type="button" aria-label="Copy title">Copy</button><div>{{.title}}</div></section>{{end}}
+{{if .price}}<section><strong>Price</strong><button type="button" aria-label="Copy price">Copy</button><div>{{.price}}</div></section>{{end}}
+{{if .shortened}}<aside>Text shortened to fit. Check the ending carefully.</aside>{{end}}
+<section><strong>Text</strong><button type="button" aria-label="Copy text">Copy</button><div>{{.text}}</div></section>
+<p role="status"></p>
+{{if .photos}}<h2>Photos in order</h2>
+<p>Use these copies from the same folder as this page. Saved location details have been removed.</p>
+<div class="photos">{{range .photos}}<figure><img src="{{.}}" alt="{{.}}"><figcaption>{{.}}</figcaption></figure>{{end}}</div>{{end}}
+<h2>After you approve</h2>
+<a href="{{.page}}" target="_blank" rel="noopener noreferrer">Open {{.site}} ↗</a>
+<ol>{{range .steps}}<li>{{.}}</li>{{end}}</ol>
+<footer>Page and fields — {{.source}}<br>Steps — {{.steps_source}}<br>Text limit — {{if .limit}}{{.limit}} {{if .encoded}}characters after preparing the link{{else}}characters{{end}}{{else}}not checked{{end}}</footer>
+<script>
+const statusLine = document.querySelector('[role=status]');
+for (const button of document.querySelectorAll('button')) {
+  button.addEventListener('click', async () => {
+    const field = button.nextElementSibling;
+    try {
+      await navigator.clipboard.writeText(field.textContent);
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(field);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        if (!document.execCommand('copy')) throw Error();
+      } catch {
+        statusLine.textContent = 'Use Copy from your browser’s Edit menu for the selected words.';
+        return;
+      }
+    }
+    statusLine.textContent = button.previousElementSibling.textContent + ' copied.';
+  });
+}
+</script>
+</body>
+</html>

@@ -13,7 +13,7 @@
       "encoded_limit": 3500,
       "source": "https://developer.nextdoor.com/reference/share-plugin",
       "steps": [
-        "Open the filled link below after approval. If it does not work, open Nextdoor, click Post and paste the text.",
+        "Use the filled link your assistant gives you after approval, or open Nextdoor and paste the text into a new post.",
         "Add the listed photos. Check who can see the post and compare the preview with this sheet.",
         "Click Post only when everything matches."
       ],

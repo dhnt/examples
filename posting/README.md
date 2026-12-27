@@ -1,74 +1,22 @@
-# Open a posting sheet
+# Prepare a post
 
-The owner reviews a draft in a private terminal. The sheet works offline.
-Nothing here signs in, opens a browser, uploads photos or publishes a post.
+Ask your assistant, “Make a posting sheet for Facebook Marketplace” or
+“Help me post on Nextdoor.” For Nextdoor, say whether you want to list
+an item or announce an event.
 
-## First try
+Give your assistant a title, description, public link, price if needed,
+and any JPEG or PNG photos in the order you want. Leave out home addresses,
+phone numbers, email and payment details.
 
-From this folder with Bashy and Python 3 installed, run
+1. Double-click **sheet.html** in the folder your assistant gives you.
+   Check the words, price, link and pictures. The copies have saved location
+   details removed. Look for visible house numbers, mail or reflections too.
+2. Tell your assistant if you approve this exact post. If you need a change,
+   ask for a new page and review it again.
+3. Open the site from the page. Use **Copy** beside each field and paste
+   it on the site. Choose the numbered photos from the page’s folder.
+   For a Nextdoor event, your assistant can give you a link that fills in
+   the text when you open it.
 
-```sh
-mkdir -p private
-bashy posting.bsh recipes/marketplace.json item sample.json private/first.json
-```
-
-Use the sample for practice only. Press Enter to stop. For your own post,
-copy sample.json to private/draft.json and replace the sample details.
-Use a public page anyone may see. Check the pictures for house numbers,
-mail and reflections. Export copies without location information and give
-each new picture a new filename. The sheet only lists the names.
-
-Choose one of these commands. Use a fresh approval filename each time.
-
-```sh
-bashy posting.bsh recipes/marketplace.json item private/draft.json private/one.json
-bashy posting.bsh recipes/nextdoor.json item private/draft.json private/two.json
-bashy posting.bsh recipes/nextdoor.json event private/draft.json private/three.json
-```
-
-1. Read the destination, price, text, link and photo list. Check that the
-   page behind the link also keeps your contact and payment details private.
-   If something is wrong, press Enter, edit the draft and open a new sheet.
-2. Type **APPROVE** and press Enter to keep a private record. Wait for
-   “Approval saved.” If saving fails, pick a fresh filename and run again.
-3. Follow the steps on the sheet. Opening a filled link shares the text with
-   that site. You still choose whether to publish. If you change anything,
-   stop and approve the revised sheet first. Check for an existing post on
-   the site before repeating a failed submission.
-
-## Use from another app
-
-Keep recipes and records under the host's control. The standalone command
-assumes the terminal belongs to the owner. Never expose it as a public
-endpoint. In Python, pass the host's trusted boolean decision as `owner`
-on every call. The draft cannot grant access.
-
-- Call `prepare(recipe, place, draft, owner=...)` with decoded JSON objects.
-  Supply only public title, text and HTTPS link plus optional price string
-  and ordered photos. Private fields are rejected. Pattern checks catch
-  common mistakes and cannot guarantee removal of personal information.
-- Keep the resulting sheet on the host. Show it with `display(recipe, sheet)`.
-  Only on explicit confirmation call `approve(sheet, path, owner=...)` with
-  that same unchanged sheet. Store the file privately outside version control.
-- To check a record, pass a freshly prepared sheet to
-  `matches(sheet, path, owner=...)`. The record covers the final copy including
-  line breaks, destination and ordered photo names. The host must keep the
-  corresponding exports immutable. A record proves no delivery.
-
-## Add a manual form
-
-Copy recipes/marketplace.json. Set the site label and a place key of your
-choice. Give each place a name, HTTPS page, fields and plain-language steps.
-Include text in fields. Include title and price if entered separately, otherwise
-they go above the body. Photos are always a checklist. Use an optional
-positive `limit` in characters or `encoded_limit` in percent-encoded characters.
-Omit both for an unchecked limit. The sheet reserves space for the public link.
-
-The place source covers the page, fields, limits and steps. Use steps_source
-for separate instructions. Supply an HTTPS reference or “not checked”.
-Official status is “available”, “unavailable”, “needs approval” or “not checked”
-with its own source. It never enables posting. The only supported share
-format is the documented Nextdoor ShareKit page in recipes/nextdoor.json.
-Review trusted recipes before installation. No script or API fields are accepted.
-
-Run `python3 -B -m unittest -v` here for offline checks.
+Only you publish. Check the audience and preview first. If the site stalls,
+look for your post before trying again.

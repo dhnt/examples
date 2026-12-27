@@ -1,26 +1,40 @@
 # Manual posting contract
 
-The trusted host supplies an authenticated owner decision to prepare, approve
-and check approval. Deny by default, including helpers, buyers and anonymous
-visitors. No role comes from the draft or recipe. Standalone use assumes a
-private owner terminal. No server, credentials, browser control or send action.
+A trusted host sets POSTING_OWNER=true only for an authenticated owner and
+keeps the files private. Missing or other values deny all three verbs.
+Never take this decision, the recipe or the output path from a visitor.
+Run from this folder with Bashy and its managed Go toolchain.
 
-A recipe is JSON with a site and named places. Each place has a display name,
-HTTPS page, field list, ordered manual steps, optional text limit and optional
-supported share format. Each fact group carries a source URL or "not checked".
-Official posting availability is descriptive only. Unknown keys or actions fail
-closed. Another manual form needs only data.
+    bashy posting.bsh sheet RECIPE PLACE DRAFT NEW_FOLDER [--json]
+    bashy posting.bsh approve RECIPE PLACE DRAFT FOLDER [--json]
+    bashy posting.bsh check RECIPE PLACE DRAFT FOLDER [--json]
 
-A public draft has title, text, optional price, public HTTPS link and an ordered
-list of location-free photo export filenames. No private record is required.
-Warn before copying, flag likely private details and block approval until fixed.
-The host supplies safe exports. Never read or upload files. Keep the complete
-link when shortening text and show the resulting text before approval.
+Use recipes/marketplace.json item or recipes/nextdoor.json item or event.
+Supply JSON like sample.json. Optional photos are ordered filenames beside
+the draft. Only JPEG and PNG are accepted. Show sheet.html and only the
+upright, metadata-free copies beside it. JSON returns the page path and
+approval state. Bashy can replace a leading home directory with the literal
+$HOME. Resolve that prefix only, without evaluating the path. Keep the originals and the page unchanged for review.
 
-Open sheet works offline. Show place, exact copy fields, photos, privacy warning,
-page and steps. Only after explicit approval of that preview may the owner
-receive a filled share link. Record the exact displayed content locally.
-Compare against a fresh preview before reuse. Any change to copy, price, link,
-photo list or place voids approval. Cancellation writes nothing. A failed save
-leaves the sheet usable and explains how to retry. No automatic publishing,
-delivery retries, catalog state or secret handling in this slice.
+Only after showing the page and getting explicit owner confirmation, run
+approve with APPROVE on its own line on stdin. Other input cancels.
+Regenerate and compare the page and ordered copies before creating a private
+approval.json once. Check also compares this record to the fresh preview.
+Changes require a fresh folder and approval. Only successful approval can
+return a filled share URL. No uploads, sign-in, delivery or browser control.
+
+A trusted site file names a site, official status (available, unavailable,
+needs approval or not checked) with source, and places keyed by ID. Each
+place supplies name, HTTPS page, ordered steps, fields including text, and
+source covering the form, steps and limits. Use steps_source to override.
+Sources are HTTPS references or "not checked". Omit unknown limits. Supply
+one positive limit (characters) or encoded_limit (percent-encoded length).
+Only the documented ShareKit form supports share. Status never enables sending.
+Title and price go above the body unless separate fields. Preserve the full
+public link. Block likely private details before rendering. Pattern checks
+cannot catch everything. Run bashy go test ./... for offline checks.
+
+The first build needs Go 1.25 or later and the pinned Go Unicode tables
+for privacy checks. Once cached, no network is needed. Keep each image
+at or below 64 MiB and 50 megapixels. The page works locally with its
+adjacent photos. Only opening a site or filled link needs internet access.
