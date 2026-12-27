@@ -40,7 +40,15 @@ Admin:
 A directory posting opens the team page for
 applications: a signed-in dhnt member applies there or proposes a meeting
 (`work apply`), and the owner reads the list (`job screen`) and picks whom to
-follow up, then invites the selected account. Use job create --self-work only
+follow up, then invites the selected account to the circle. Repository work
+in this part uses a public repository, the contractor's fork and a pull request;
+onboarding grants no repository write access. Before submitting, the contractor runs:
+
+    bashy gh repo fork OWNER/REPO --clone=false
+    bashy shape remote set upstream https://github.com/OWNER/REPO.git --app APP
+    bashy shape remote set org https://github.com/LOGIN/REPO.git --app APP
+
+Use job create --self-work only
 when the sprint owner performs the work on a directory job.
 
 For Freelancer keep all contact and milestones on site. Confirm the venue
@@ -169,6 +177,30 @@ func Selected(roster, email, circle string) string {
   matched="yes"
  }
  return matched
+}
+
+func SameLogin(a, b string) string {
+ if strings.EqualFold(a, b) { return "yes" }
+ return "no"
+}
+
+// PRHead selects a deliverable PR from the approved fork to the agreed base.
+func PRHead(list, owner, base string) string {
+ var prs []struct {
+  HeadRefOid string `json:"headRefOid"`
+  HeadRepositoryOwner struct { Login string `json:"login"` } `json:"headRepositoryOwner"`
+  BaseRefName string `json:"baseRefName"`
+  State string `json:"state"`
+ }
+ if json.Unmarshal([]byte(list), &prs) != nil { return "invalid-pr-list" }
+ head := ""
+ for _, pr := range prs {
+  if !strings.EqualFold(pr.HeadRepositoryOwner.Login, owner) { continue }
+  if pr.BaseRefName != base || (pr.State != "OPEN" && pr.State != "MERGED") { return "invalid-pr-target-or-state" }
+  if pr.HeadRefOid == "" || (head != "" && head != pr.HeadRefOid) { return "ambiguous-pr-head" }
+  head = pr.HeadRefOid
+ }
+ return head
 }
 ~~~
 
@@ -433,19 +465,23 @@ case "$role $verb" in
     set -- sprint budget onboard "$sprint" --by "$job_bidder" --customer "$customer" --account "$worker" --app "$job_app" --circle "$job_circle" --deadline "$deadline" --checks "$checks"
     if [ -n "$repository$github" ]; then
         need --consent "$consent"; need --repository "$repository"; need --github "$github"
+        repo_owner=${repository%%/*}
+        same_owner := go.SameLogin(repo_owner, github)
+        [ "$same_owner" != yes ] || fail "The contractor cannot own the approved repository; choose an owner repository and a separate fork." 2
+        repo_view=$("$door" gh repo view "$repository" --json visibility) || fail "Check the repository with bashy gh repo view $repository --json visibility." 1
+        visibility := go.Get(repo_view, "visibility")
+        [ "$visibility" = PUBLIC ] || fail "Only public repositories are supported; choose a public repository." 2
         set -- "$@" --repository "$repository" --github "$github"
     fi
     run "$@" || fail "Check the winning bid and agreed terms with bashy sprint budget show $sprint." 1
     [ -n "$dry" ] || save_job
-    if [ -n "$repository" ]; then
-        run gh api --method PUT "repos/$repository/collaborators/$github" -f permission=push || fail "Verify repository admin access with bashy gh auth status and retry job onboard." 1
-    fi
     run shape scope set shape --app "$job_app" --circle "$job_circle" || fail "Check the app and retry job onboard." 1
     ;;
 "job approve")
     need SPRINT "$sprint"; need STORY "$story"; need --candidate "$candidate"; load_job "$sprint"
     view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
     owner_check
+    printf 'paid-work: owner must compare the pull request and its commit with the submitted proposal by hand before approval.\n' >&2
     run shape approve "$job_app" "$candidate" --json >/dev/null || fail "The change was not approved (see above). Verify it first: bashy shape verify $job_app $candidate." 1
     run sprint accept "$sprint" "$story" -m "owner approved shaped change $candidate on $job_app" || fail "The story was not accepted (see above)." 1
     ;;
@@ -529,23 +565,34 @@ case "$role $verb" in
     worker_check
     if [ -n "$repository" ]; then
         login=$("$door" gh api user --jq .login) || fail "Run bashy gh auth status." 1
-        [ "$login" = "$github" ] || fail "Sign in to GitHub as the approved collaborator." 1
+        same_login := go.SameLogin(login, github)
+        [ "$same_login" = yes ] || fail "Sign in to GitHub as the approved contractor." 1
         remote=$("$door" shape remote show --app "$app" --json) || fail "Check bashy shape remote show --app $app." 1
         upstream := go.Get(remote, "remotes.upstream")
         [ "$upstream" = "https://github.com/$repository.git" ] || fail "Use bashy shape remote set upstream https://github.com/$repository.git --app $app." 1
+        fork := go.Get(remote, "remotes.org")
+        repo_name=${repository##*/}
+        [ "$fork" = "https://github.com/$github/$repo_name.git" ] || fail "Use the approved account's fork: bashy shape remote set org https://github.com/$github/$repo_name.git --app $app." 1
     fi
     submission=$(run shape submit "$app" "$rev" --story "$story" --json) || fail "Run bashy shape verify $app $rev before submission." 1
     if [ -n "$repository" ] && [ -z "$dry" ]; then
+        repo_view=$("$door" gh repo view "$repository" --json defaultBranchRef) || fail "Check the approved repository's default branch." 1
+        base := go.Get(repo_view, "defaultBranchRef.name")
+        need "the approved repository's default branch" "$base"
         id := go.Get(submission, "id")
         branch := go.Get(submission, "branch")
         proposal := go.Get(submission, "proposal_revision")
         need "submission id" "$id"; need "submission branch" "$branch"; need "proposal revision" "$proposal"
-        run shape push "$id" --to upstream --app "$app" --json >/dev/null || fail "Check collaborator access and retry this submission." 1
-        pr_head() { "$door" gh pr list --repo "$repository" --head "$branch" --state all --json headRefOid --jq '.[].headRefOid'; }
-        head=$(pr_head) || fail "Check bashy gh pr list and retry this submission." 1
+        run shape push "$id" --to org --app "$app" --json >/dev/null || fail "Check the approved fork and retry this submission." 1
+        pr_head() { "$door" gh pr list --repo "$repository" --head "$branch" --state all --json headRefOid,headRepositoryOwner,baseRefName,state; }
+        prs=$(pr_head) || fail "Check bashy gh pr list and retry this submission." 1
+        read_head := go.PRHead(prs, github, base)
+        head="$read_head"
         if [ -z "$head" ]; then
-            run gh pr create --repo "$repository" --head "$branch" --title "Story $story" --body "Shape proposal $proposal" >/dev/null || fail "Check bashy gh pr list before retrying." 1
-            head=$(pr_head) || fail "Check bashy gh pr list and retry this submission." 1
+            run gh pr create --repo "$repository" --head "$github:$branch" --title "Story $story" --body "Shape proposal $proposal" >/dev/null || fail "Check bashy gh pr list before retrying." 1
+            prs=$(pr_head) || fail "Check bashy gh pr list and retry this submission." 1
+            read_head := go.PRHead(prs, github, base)
+            head="$read_head"
         fi
         [ "$head" = "$proposal" ] || fail "Inspect the pull request for $branch and reconcile its revision before retrying." 1
         msg="$msg (proposal $proposal)"

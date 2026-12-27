@@ -14,6 +14,9 @@ import (
 )
 
 var buildBashy = sync.OnceValues(func() (string, error) {
+	if bin := os.Getenv("BASHY_TEST_BIN"); bin != "" {
+		return bin, nil
+	}
 	bin := filepath.Join(buildDir, "bashy")
 	cmd := exec.Command("go", "build", "-o", bin, "./cmd/bashy")
 	cmd.Dir = filepath.Join("..", "..")
