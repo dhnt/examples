@@ -43,6 +43,8 @@ type bookingView struct {
 }
 
 type orderView struct {
+	Payment   string       `json:"payment,omitempty"`
+	Warning   string       `json:"payment_warning,omitempty"`
 	ID        string       `json:"id"`
 	Status    string       `json:"status"`
 	Name      string       `json:"name"`
@@ -58,6 +60,10 @@ func viewBooking(b booking) bookingView {
 
 func viewOrder(o order) orderView {
 	v := orderView{Name: o.Name, Contact: o.Contact, Lines: []pickupLine{}, Total: o.Total}
+	if o.Payment != nil {
+		v.Payment = o.Payment.Reference
+		v.Warning = o.Payment.Warning
+	}
 	if o.Receipt != nil {
 		v.ID, v.Status, v.CreatedAt = o.Receipt.ID, o.Receipt.Status, o.Receipt.CreatedAt
 		v.Lines = append(v.Lines, o.Receipt.Lines...)
@@ -142,6 +148,8 @@ func (s *shop) updateAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	switch s.closeOrder(id) {
+	case http.StatusConflict:
+		http.Error(w, "Confirm payment before pickup.", 409)
 	case http.StatusOK:
 		pickupJSON(w, http.StatusOK, map[string]string{"id": id, "message": "Reservation closed."})
 	case http.StatusNotFound:
@@ -163,6 +171,19 @@ func (s *shop) deleteAPI(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if i := s.orderIndex(id); kind == "orders" && i >= 0 && s.records.Orders[i].Payment != nil {
+		if s.callerOf(r).Facet != "owner" {
+			http.Error(w, "Only the owner can cancel this order.", 403)
+			return
+		}
+		v, err := s.settle(id, "cancel")
+		if err != nil || v.Status != "cancelled" && v.Status != "expired" {
+			http.Error(w, "Stock retained. Review the payment and link on Staff.", 409)
+			return
+		}
+		pickupJSON(w, 200, map[string]string{"id": id, "message": "Cancelled."})
+		return
+	}
 	next := records{Orders: slices.Clone(s.records.Orders), Bookings: slices.Clone(s.records.Bookings)}
 	n := len(next.Orders) + len(next.Bookings)
 	if kind == "orders" {

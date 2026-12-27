@@ -45,6 +45,8 @@ type line struct {
 }
 
 type order struct {
+	Browser       bool           `json:",omitempty"`
+	Payment       *paymentRecord `json:",omitempty"`
 	Name, Contact string
 	Lines         map[string]line
 	Total         int64
@@ -62,6 +64,7 @@ type records struct {
 }
 
 type shop struct {
+	pay       *paymentSettings
 	catalog   catalog
 	blueprint blueprint
 	formKey   []byte
@@ -92,6 +95,9 @@ var pages = template.Must(template.New("pages.html").Funcs(template.FuncMap{
 
 func openShop(source fs.FS, data, passcode string) (*shop, error) {
 	s := &shop{file: filepath.Join(data, "storefront.json"), passcode: passcode}
+	if err := s.configurePayments(); err != nil {
+		return nil, err
+	}
 	raw, err := fs.ReadFile(source, "catalog.json")
 	if err != nil {
 		return nil, err
@@ -118,6 +124,12 @@ func openShop(source fs.FS, data, passcode string) (*shop, error) {
 	}
 	if err := json.Unmarshal(raw, &s.records); err != nil {
 		return nil, err
+	}
+	for _, o := range s.records.Orders {
+		if o.Payment != nil && (o.Receipt.Status == "open" || o.Receipt.Status == "refund_pending") && (s.pay == nil || s.pay.stripe != o.Payment.Stripe) {
+			o.Payment.Warning = "Restore the original payment settings. Reservation held and any Stripe link may still take payment."
+			log.Print(o.Payment.Warning)
+		}
 	}
 	return s, nil
 }
@@ -147,6 +159,9 @@ func (s *shop) inventory() []item {
 	items := append([]item(nil), s.catalog.Items...)
 	for i := range items {
 		for _, order := range s.records.Orders {
+			if order.Payment != nil && (order.Receipt.Status == "cancelled" || order.Receipt.Status == "expired") {
+				continue
+			}
 			items[i].Stock -= order.Lines[items[i].ID].Quantity
 		}
 		items[i].Stock = max(0, items[i].Stock)
@@ -173,11 +188,17 @@ func (s *shop) handler() http.Handler {
 		for _, o := range s.blueprint.Options {
 			options = append(options, option{o, slices.Contains(chosen, o.ID)})
 		}
+		nonce := ""
+		if s.pay != nil {
+			nonce = newReservationID()
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		render(w, "catalog", struct {
-			Items   []item
-			Hours   map[string]string
-			Options []option
-		}{items, s.catalog.Hours, options})
+			Reservation string
+			Items       []item
+			Hours       map[string]string
+			Options     []option
+		}{nonce, items, s.catalog.Hours, options})
 	})
 	mux.HandleFunc("POST /order", s.placeOrder)
 	mux.HandleFunc("GET /catalog.json", s.publicCatalog)
@@ -187,6 +208,9 @@ func (s *shop) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /book", s.book)
 	mux.HandleFunc("GET /staff", s.staff)
+	if s.pay != nil {
+		mux.HandleFunc("POST /staff/orders/payment", s.ownerPayment)
+	}
 	mux.HandleFunc("POST /staff/orders/close", s.closePickup)
 	mux.HandleFunc("GET /staff/api/records", s.staffRecords)
 	mux.HandleFunc("POST /staff/api/orders/close", s.closePickupAPI)
@@ -228,12 +252,36 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.allow(w, r, "orders", 'c'); !ok {
 		return
 	}
+	nonce := ""
+	if s.pay != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		if r.ParseForm() != nil || !reservationID.MatchString(r.PostForm.Get("reservation")) {
+			http.Error(w, "Reload the catalog before ordering.", 400)
+			return
+		}
+		nonce = r.PostForm.Get("reservation")
+		if r.PostForm.Get("refresh") == "1" {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			id := browserID(nonce)
+			if i := s.orderIndex(id); i < 0 || !s.records.Orders[i].Browser {
+				http.Error(w, "Reservation not found.", 404)
+				return
+			}
+			s.ordered(w, id, nonce)
+			return
+		}
+	}
 	name, contact := contact(w, r)
 	if name == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.pay == nil && r.PostForm.Has("reservation") {
+		http.Error(w, "Payment settings changed. Contact the shop before ordering again.", http.StatusConflict)
+		return
+	}
 	// Browser orders get a receipt too, so staff can close them from /staff
 	// or with bashy storefront close.
 	receipt := &pickupReceipt{
@@ -241,6 +289,21 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	order := order{Name: name, Contact: contact, Lines: make(map[string]line), Receipt: receipt}
+	if nonce != "" {
+		receipt.ID = browserID(nonce)
+		order.Browser = true
+		order.RequestHash = requestHash(r)
+		if i := s.orderIndex(receipt.ID); i >= 0 {
+			existing := s.records.Orders[i]
+			if !existing.Browser || existing.RequestHash != order.RequestHash {
+				http.Error(w, "Order changed. Reload the catalog.", 409)
+				return
+			}
+			s.ordered(w, receipt.ID, nonce)
+			return
+		}
+		s.attachPayment(&order)
+	}
 	for _, item := range s.inventory() {
 		raw := r.PostForm.Get("qty_" + item.ID)
 		if raw == "" || raw == "0" {
@@ -267,12 +330,7 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not save your request.", http.StatusInternalServerError)
 		return
 	}
-	render(w, "ordered", struct {
-		*pickupReceipt
-		Payment string
-		Place   string
-		Hours   map[string]string
-	}{receipt, payment(), s.catalog.PickupPlace, s.catalog.Hours})
+	s.ordered(w, receipt.ID, nonce)
 }
 
 func (s *shop) book(w http.ResponseWriter, r *http.Request) {
@@ -377,8 +435,9 @@ func (s *shop) staff(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	render(w, "staff", struct {
 		records
+		Owner      bool
 		CloseToken string
-	}{s.records, s.pickupCloseToken()})
+	}{s.records, s.callerOf(r).Facet == "owner", s.pickupCloseToken()})
 }
 
 func main() {
@@ -393,6 +452,14 @@ func main() {
 	s, err := openShop(source, *data, os.Getenv("STOREFRONT_STAFF_PASSCODE"))
 	if err != nil {
 		log.Fatal(err)
+	}
+	if s.pay != nil {
+		go func() {
+			for {
+				s.sweep()
+				time.Sleep(min(time.Minute, max(time.Second, s.pay.hold/4)))
+			}
+		}()
 	}
 	server := &http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())

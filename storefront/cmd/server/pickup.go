@@ -61,6 +61,9 @@ func pickupJSON(w http.ResponseWriter, status int, data any) {
 // payment is how a buyer pays, in the one wording the order page and
 // /catalog.json share: cash at pickup, unless the shop has an online checkout.
 func payment() string {
+	if os.Getenv("STOREFRONT_PAYMENT_OPTIONS") != "" || os.Getenv("STOREFRONT_STRIPE") != "" {
+		return "Payment choices appear after reservation."
+	}
 	if os.Getenv("STOREFRONT_CHECKOUT_URL") != "" {
 		return "Payment is handled separately by the shop."
 	}
@@ -75,6 +78,10 @@ func (s *shop) publicCatalog(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	checkout := os.Getenv("STOREFRONT_CHECKOUT_URL")
+	if s.pay != nil {
+		checkout = ""
 	}
 	pickupJSON(w, http.StatusOK, struct {
 		Schema      string            `json:"schema"`
@@ -94,7 +101,7 @@ func (s *shop) publicCatalog(w http.ResponseWriter, r *http.Request) {
 	}{
 		Schema: "dhnt.storefront/v1", Title: "Storefront", Terms: "Reserve for pickup. " + payment(),
 		OrderURL: "/api/orders", BookingURL: "/api/bookings", Hours: s.catalog.Hours, Currency: "USD", Room: os.Getenv("STOREFRONT_ROOM"),
-		SellerAgent: os.Getenv("STOREFRONT_SELLER_AGENT"), Checkout: os.Getenv("STOREFRONT_CHECKOUT_URL"),
+		SellerAgent: os.Getenv("STOREFRONT_SELLER_AGENT"), Checkout: checkout,
 		Items: items, Options: s.blueprint.Options, RecordsURL: "/api/{kind}",
 		You: map[string]any{"facet": res.Name, "can": res.Can, "perspective": s.blueprint.perspective(res.Name)},
 	})
@@ -111,18 +118,18 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Provide a reservation ID and approved price in cents. Run bashy apps order --help.", http.StatusBadRequest)
 		return
 	}
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(r.PostForm.Encode())))
+	hash := requestHash(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.records.Orders {
 		if existing.Receipt == nil || existing.Receipt.ID != id {
 			continue
 		}
-		if existing.RequestHash != hash {
+		if existing.Browser || existing.RequestHash != hash {
 			http.Error(w, "This reservation ID belongs to a different request. Retry the original order.", http.StatusConflict)
 			return
 		}
-		pickupJSON(w, http.StatusOK, existing.Receipt)
+		s.buyerJSON(w, http.StatusOK, existing.Receipt)
 		return
 	}
 	receipt := &pickupReceipt{
@@ -153,13 +160,14 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipt.Total = order.Total
+	s.attachPayment(&order)
 	next := s.records
 	next.Orders = append(next.Orders, order)
 	if err := s.save(next); err != nil {
 		http.Error(w, "Could not save the reservation. Check the shop data directory and retry the same order.", http.StatusInternalServerError)
 		return
 	}
-	pickupJSON(w, http.StatusCreated, receipt)
+	s.buyerJSON(w, http.StatusCreated, receipt)
 }
 
 // The staff form token prevents cross-origin pages from closing reservations
@@ -184,6 +192,8 @@ func (s *shop) closePickup(w http.ResponseWriter, r *http.Request) {
 		// Relative, so it stays under the console's mount of the app.
 		w.Header().Set("Location", "../../staff")
 		w.WriteHeader(http.StatusSeeOther)
+	case http.StatusConflict:
+		http.Error(w, "Confirm payment before pickup.", 409)
 	case http.StatusNotFound:
 		http.Error(w, "Reservation ID was not found. Reload /staff for current reservations.", http.StatusNotFound)
 	default:
@@ -220,6 +230,7 @@ func (s *shop) closePickupAPI(w http.ResponseWriter, r *http.Request) {
 	status := s.closeOrder(body.ID)
 	message := map[int]string{
 		http.StatusOK:       "Reservation closed.",
+		http.StatusConflict: "Confirm payment before pickup.",
 		http.StatusNotFound: "Reservation ID was not found. Run bashy storefront orders for current reservations.",
 	}[status]
 	if message == "" {
@@ -236,6 +247,9 @@ func (s *shop) closeOrder(id string) int {
 	for i, order := range next.Orders {
 		if order.Receipt == nil || order.Receipt.ID != id {
 			continue
+		}
+		if order.Payment != nil && (order.Payment.Warning != "" || order.Receipt.Status != "paid" && order.Receipt.Status != "closed" || s.pay != nil && s.pay.busy[id]) {
+			return http.StatusConflict
 		}
 		receipt := *order.Receipt
 		receipt.Status = "closed"

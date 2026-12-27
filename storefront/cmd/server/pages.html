@@ -35,6 +35,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <h1>Storefront</h1>
 {{with .Options}}<form method="get" action="./"><small>Show:</small> {{range .}}<label class="inline"><input type="checkbox" name="options" value="{{.ID}}"{{if .Chosen}} checked{{end}}> {{.Label}}</label> {{end}}<button>Apply</button></form>{{end}}
 <form method="post" action="order">
+{{with .Reservation}}<input type="hidden" name="reservation" value="{{.}}">{{end}}
 <h2>Catalog and basket</h2>
 {{range .Items}}
 <label class="product">
@@ -74,7 +75,16 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{end}}</tbody>
 <tfoot><tr><th scope="row">Total</th><th>{{money .Total}}</th></tr></tfoot>
 </table>
-<p><strong>{{.Payment}}</strong></p>
+{{if .Nonce}}
+<h2>Payment</h2>
+{{with .MessageForBuyer}}<p><strong>{{.}}</strong></p>{{end}}
+{{range .Options}}<p>{{if .Link}}<a href="{{.Link}}" rel="noreferrer">{{.Label}}</a>{{else}}<strong>{{.Label}}</strong> · {{.Text}}{{end}}</p>{{end}}
+{{with .Expires}}<p>Reserved until <time datetime="{{.}}">{{.}}</time></p>{{end}}
+{{if eq .Status "open"}}<form method="post" action="order">
+<input type="hidden" name="reservation" value="{{.Nonce}}">
+<button name="refresh" value="1">Refresh payment options</button>
+</form>{{end}}
+{{else}}<p><strong>{{.Payment}}</strong></p>{{end}}
 <h2>Pickup place</h2>
 <p>{{if .Place}}{{.Place}}{{else}}The shop will tell you where to pick up.{{end}}</p>
 {{template "hours" .Hours}}
@@ -88,8 +98,22 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <table>
 <thead><tr><th>Name</th><th>Contact</th><th>Items</th><th>Total</th><th>Reservation</th></tr></thead>
 <tbody>{{range .Orders}}<tr><td>{{.Name}}</td><td>{{.Contact}}</td>
-<td>{{range .Lines}}{{.Quantity}} × {{.Name}}<br>{{end}}</td><td>{{money .Total}}</td><td>{{with .Receipt}}
-<span class="number">{{.Number}}</span><br>{{.Status}}{{if eq .Status "open"}}
+<td>{{range .Lines}}{{.Quantity}} × {{.Name}}<br>{{end}}</td><td>{{money .Total}}</td><td>{{$pay := .Payment}}{{with .Receipt}}
+<span class="number">{{.Number}}</span><br>{{.Status}}
+{{if $pay}}
+{{with $pay.Reference}}<p>Payment confirmed · {{.}}</p>{{end}}
+{{with $pay.Warning}}<p role="alert">{{.}}</p>{{end}}
+{{if and $.Owner (or (eq .Status "open") (eq .Status "paid") (eq .Status "refund_pending"))}}
+<form method="post" action="staff/orders/payment">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="token" value="{{$.CloseToken}}">
+<button name="action" value="check">Check payment</button>
+{{if eq .Status "open"}}
+<button name="action" value="confirm">Confirm payment received</button>
+<button name="action" value="cancel">Cancel reservation</button>
+{{end}}</form>
+{{end}}{{end}}
+{{if or (and (not $pay) (eq .Status "open")) (eq .Status "paid")}}
 <form method="post" action="staff/orders/close">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="token" value="{{$.CloseToken}}">

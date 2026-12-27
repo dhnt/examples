@@ -266,3 +266,17 @@ $ kill $(cat .contract.pid) 2>/dev/null; rm -rf .contract.pid .contract-data .co
 stopped
 ```
 exit: 0
+
+## Optional reservation payments
+
+The original assertions above run with no payment settings. In an opted-in shop:
+
+1. Only the original reservation response or a replay with its private token
+   returns payment choices. A repeat holds stock once. The public catalog has no URL.
+2. Pay now requires approval of the saved lines and total. A buyer assertion
+   changes nothing. Only the owner or a matching paid service response records payment.
+3. An expired or cancelled unpaid order releases stock after the link and open
+   sessions close. On uncertainty, retain stock and alert staff. Keep paid, closed
+   and refunded stock off sale. Replaying an old order cannot recreate it.
+4. Pasted options work without Stripe. Labels and text render as escaped text.
+5. Run the cross-module checkout test from integration with `go test -v`.

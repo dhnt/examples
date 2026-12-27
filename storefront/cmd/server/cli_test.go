@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -141,7 +142,9 @@ func TestCLIFacets(t *testing.T) {
 		t.Fatal(err)
 	}
 	who, groups := "visitor", ""
-	srv := httptest.NewServer(consoleStandIn(s.handler(), func() (string, string) { return who, groups }))
+	var mu sync.Mutex
+	setCaller := func(facet, roles string) { mu.Lock(); defer mu.Unlock(); who, groups = facet, roles }
+	srv := httptest.NewServer(consoleStandIn(s.handler(), func() (string, string) { mu.Lock(); defer mu.Unlock(); return who, groups }))
 	defer srv.Close()
 	at := []string{"--url", srv.URL + "/storefront"}
 	run := func(args ...string) string {
@@ -167,10 +170,10 @@ func TestCLIFacets(t *testing.T) {
 	}
 	refused("As visitor you cannot read orders", "list", "orders")
 	refused("As visitor you cannot read orders", "orders")
-	who, groups = "member", "clerk"
+	setCaller("member", "clerk")
 	refused(`bashy shape wish storefront "Activate the storefront's clerk facet`, "list", "orders")
 
-	who, groups = "owner", ""
+	setCaller("owner", "")
 	if out := run("today", "--json"); !strings.Contains(out, `"facet":"owner"`) || !strings.Contains(out, "1 open order") || !strings.Contains(out, "1 upcoming visit") {
 		t.Fatalf("owner today: %s", out)
 	}
@@ -186,7 +189,7 @@ func TestCLIFacets(t *testing.T) {
 		t.Fatalf("owner orders after close: %s", out)
 	}
 
-	who = "visitor"
+	setCaller("visitor", "")
 	if out := run("options"); !strings.Contains(out, "in_stock\tOnly items in stock") {
 		t.Fatalf("options: %s", out)
 	}

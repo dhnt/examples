@@ -138,3 +138,78 @@ This starter is a sample to copy and grow, not a sealed app.
 - **Change the running app by wishes**: `bashy shape wish storefront "WISH"`, then
   preview, approve or undo. Its contract must still pass after each approved
   wish.
+
+## Optional payment choices after pickup reservation
+
+Leave `STOREFRONT_PAYMENT_OPTIONS` and `STOREFRONT_STRIPE` unset to keep the
+original shop, cash wording and any existing shop-wide checkout setting.
+With either setting enabled the shop-wide URL is hidden. The receipt and
+the response to `POST /api/orders` show the configured choices only after
+stock is reserved. Keep the browser receipt or the original API request
+(including its random ID) private. Repeating it refreshes the same order.
+
+### Cash and pasted details
+
+1. From the examples checkout, run `(cd payment-options && bash register.sh)`
+   as the user running this server. Keep the registered script accessible.
+2. Set the following in the server's launch shell. Replace example values
+   with the instructions intended for buyers. Remove any entries you do
+   not want to offer. PayPal and Venmo accept HTTPS links or plain text.
+   Cash and Zelle accept text. No Stripe account is involved.
+
+   ```sh
+   export STOREFRONT_PAYMENT_OPTIONS='[
+     {"kind":"cash","label":"Cash","text":"Pay at pickup"},
+     {"kind":"paypal","label":"PayPal","link":"https://example.invalid/pay"},
+     {"kind":"venmo","label":"Venmo","text":"Ask for the payment handle"},
+     {"kind":"zelle","label":"Zelle","text":"Use the pickup number as your memo"}
+   ]'
+   ```
+
+3. Start the shop with staff access. On **Staff**, verify the money arrived
+   independently, then choose **Confirm payment received** before pickup.
+   A buyer message or return page never confirms a payment.
+
+### Try Pay now in your own Stripe sandbox
+
+1. Register the script as above. In [Stripe's Dashboard](https://docs.stripe.com/keys),
+   select a sandbox and create a restricted test key. Grant write access for
+   Payment Links, Checkout Sessions, Products, Prices and refunds (Charges
+   and refunds). Check the sandbox request log for permission errors.
+2. Save the key using the private prompt
+   `bashy ask --name PAYMENT_KEY --stdout | bashy secret set payment-options/stripe`.
+   Keep the key out of the server environment. The server uses `bashy secret exec`
+   only for the payment command. Use the same vault, sandbox and private
+   BASHY_HOME for the lifetime of the reservations.
+3. Set `export STOREFRONT_STRIPE=test`. Keep the array above for additional
+   options, or unset it for Stripe alone. The default hold is 24 hours.
+   To change it for future orders, set e.g. `export STOREFRONT_HOLD=30m`.
+   Set `STOREFRONT_STAFF_PASSCODE` privately for standalone access.
+   From the storefront folder run `go run ./cmd/server` and open the local
+   shop at `http://127.0.0.1:8090/`.
+4. Reserve a pickup item. In the owner approval inbox verify the reservation,
+   quantities and USD total. Approve the money request. Use **Refresh payment
+   options** on the receipt and choose **Pay now**. Verify the amount and
+   complete checkout using [Stripe test details](https://docs.stripe.com/testing).
+5. On **Staff** choose **Check payment**. Look for paid and the payment ID.
+   The running server also polls active orders. Try **Cancel reservation**
+   on a different unpaid order and verify the hosted link is inactive.
+   For refunds use the registered `payment-options refund` command described
+   in the payment-options README, with the full ID from `bashy storefront
+   list orders --json`, total cents, and the exact item summary from the
+   approval (e.g. `2 × Desk lamp`). Approve and repeat. Check payment again
+   before closing the order. A refund does not automatically relist stock.
+
+Keep the server running for expiry checks. It checks at startup and at
+intervals of up to one minute, plus service latency. Cancellation and expiry
+retain a record to prevent replay. If closing a link or verifying payment
+fails, stock stays held. Review the warning on **Staff**, reconcile in the
+Dashboard and retry the action. Check for an extra payment before handing
+over goods. Resolve open orders and close links before disabling Stripe,
+changing sandbox or stopping the shop. Links may still take payment while
+the shop is offline. Keep a single server process per data directory.
+
+Run `go test ./...` here and `go test -v` in `storefront/integration` in the
+examples checkout. The latter runs the server and Bash# skill with a local
+approval delegate and Stripe stand-in. It cannot verify real permissions,
+wallet availability or the hosted checkout experience.
