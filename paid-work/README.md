@@ -1,28 +1,149 @@
-# Owner setup for repository jobs
+# Paid work: one story, one contractor, one pull request
 
-1. Use a **public** repository owned by your account or organization. Choose its default branch before onboarding the job.
-2. In repository **Settings → Collaborators and teams**, confirm the contractor's GitHub account has at most read access. Remove write, maintain, admin, or custom roles that can push or merge. `job onboard`, `job check`, and `job approve` verify this again; an unreadable permission stops them.
-3. In **Settings → Branches** or **Rules → Rulesets**, protect the default branch. Require a pull request before merging, block force pushes and deletion, and restrict who can push or merge to the owner. Do not give the contractor a bypass role.
-4. Require the agreed status checks on that branch. Record each check as `name@GitHub-App-ID` in `job onboard --checks`; use the actual App ID of the trusted check producer. Keep those checks required in GitHub as well.
-5. Allow merge commits. This version calls GitHub's merge endpoint with the exact PR head SHA. Keep auto merge and merge queues off for these jobs. The endpoint does not accept a base branch condition, so the tool checks the base again after merging and blocks acceptance and payment if it changed.
-6. In **Settings → Actions**, require approval for workflows from fork pull requests, give the workflow token read only permissions unless a trusted job needs more, and keep secrets out of untrusted PR jobs. Do not run PR code with `pull_request_target` credentials.
-7. Have the contractor push only to their fork and open one PR to the protected default branch. Run `job check SPRINT STORY --pr N`, open the printed PR link, read every printed changed file and the required checks, then run `job approve SPRINT STORY --reviewed SHA` with the exact head you reviewed. If you first inspect it after the deadline, give `job check` a recorded `--late-ok REASON` only when you accept that timing.
-8. Run the owner command and keep its sprint ledger under the **owner's own system user**. A program running as that user can write the ledger. Contractor agents must never run as that user or have access to its files or credentials.
+The owner posts a small job, the contractor delivers a pull request from their own fork, and the owner checks, merges and pays. The owner and the contractor work on their own computers. The commands below use example names; replace the words in capitals.
 
-GitHub documentation: [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), [fork workflow approval](https://docs.github.com/en/actions/managing-workflow-runs/approving-workflow-runs-from-public-forks), [pull request merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request).
+## What you need
 
-## First test
+- Two dhnt.io accounts, one for the owner and one for the contractor, each with its own email address.
+- Two GitHub accounts, one for each.
+- Two computers, or two system users on one computer. Run the owner's commands and keep the sprint ledger under the **owner's own system user**. A program that runs as that user can write the ledger. Contractor agents never run as that user and have no access to its files or credentials.
+- `bashy` on both sides, signed in to dhnt.io (`bashy profile show`) and to GitHub (`bashy gh auth status`).
+- For a PayPal payment: a PayPal REST app of the owner with Payouts turned on.
 
-1. Use a public repository with one branch.
-2. Contract for one story.
-3. Choose a small amount.
-4. Read the entire PR on GitHub, including the checks.
-5. Approve with `job approve SPRINT STORY --reviewed SHA` using the exact commit you read.
+On each side, register the commands from a checkout of this repository:
+
+    sh paid-work/register.sh
+    sh paypal/register.sh
+    bashy paid-work --help
+
+## Owner: prepare the project
+
+1. Create a **public** repository that your account or organization owns, with one default branch. Add the task and a workflow that runs the test, for example a job named `test`.
+2. Make the sprint and its story in that repository. `--spec` names the task file.
+
+       bashy sprint add "TITLE" --spec docs/contract.md --primary-goal "GOAL"
+       bashy todo add "WHAT TO DELIVER" --sprint SPRINT
+
+3. Commit and push everything, the story file under `docs/todo` too, before you protect the branch.
+4. Read the name and the App ID of each check that must pass. They are written as `name@app-id`; GitHub Actions is `15368`.
+
+       bashy gh api repos/OWNER/REPO/commits/main/check-runs --jq '.check_runs[] | "\(.name)@\(.app.id)"'
+
+5. Set up the repository on GitHub:
+   - **Settings → General → Pull Requests**: allow merge commits. Turn off squash and rebase merging, auto merge and merge queues. The approval verifies a merge commit.
+   - **Settings → Collaborators**: the contractor has at most read access. `job onboard`, `job check` and `job approve` verify this; an unreadable permission stops them.
+   - **Settings → Rules → Rulesets**: an active ruleset for the default branch that restricts deletions, blocks force pushes, requires a pull request before merging and requires the checks from step 4. Keep the bypass list empty. This works for personal and organization repositories. An organization can also restrict who may push.
+   - **Settings → Actions → General**: require approval for workflows from fork pull requests and give the workflow token read permission only. Keep secrets out of pull request jobs, and do not run pull request code with `pull_request_target` credentials.
+
+## Owner: post the job
+
+1. Add a name for the contractor's side, if `bashy agent list` does not have it. The award needs it and it cannot change afterwards.
+
+       bashy agent add BIDDER --tool TOOL --model MODEL
+
+2. Start the sprint under your own seat. In a terminal, `WEAVE_CONDUCTOR` says that you act as that seat.
+
+       export WEAVE_CONDUCTOR=OWNER_SEAT
+       bashy sprint start SPRINT --owner OWNER_SEAT --for 48h
+
+3. Make the team page and the app entry. Your public name and the app's name appear in the public dhnt.io directory when you post.
+
+       bashy profile card set --public "name=YOUR NAME"
+       bashy profile card set --group TEAM "name=TEAM NAME"
+       bashy app new APP
+
+4. Create the job, post it and send the team page address to the contractor.
+
+       bashy paid-work job create SPRINT --min 5 --max 10 --app APP --team TEAM --circle CIRCLE --summary "TEXT"
+       bashy paid-work job post SPRINT --venue directory
+       bashy profile show --group TEAM --url
+
+## Contractor: apply
+
+    bashy paid-work work apply OWNER_ID/TEAM -m "MESSAGE"
+
+## Owner: award
+
+    bashy paid-work job screen SPRINT
+    bashy paid-work job award SPRINT --bidder BIDDER --email EMAIL --amount 6
+
+`EMAIL` is the contractor's dhnt.io address. The award sends the invitation. The same award can be repeated, for example when the mail failed.
+
+## Contractor: accept
+
+    bashy member invitations
+    bashy paid-work work accept INVITATION_ID
+
+## Owner: fix the terms
+
+    bashy profile show EMAIL --json
+    bashy paid-work job onboard SPRINT --account PROFILE_ID --deadline 2027-01-10T00:00:00Z --repository OWNER/REPO --github LOGIN --checks test@15368 --consent
+
+`--consent` states that the contractor agreed to these terms. They record the numeric GitHub IDs of the repository and of the contractor. No repository access is granted.
+
+## Contractor: deliver
+
+    bashy gh repo fork OWNER/REPO --clone=false
+    bashy gh repo clone LOGIN/REPO && cd REPO
+    git switch -c BRANCH
+    # do the work, commit
+    git push -u origin BRANCH
+    bashy gh pr create --repo OWNER/REPO --head LOGIN:BRANCH --title "TITLE" --body "TEXT"
+
+Send the pull request number to the owner. That is the whole delivery. `work claim`, `work submit`, `work status` and `work claim-pay` are for a contractor who works on the owner's own board.
+
+## Owner: check, approve
+
+1. Allow the workflow run on the pull request page and wait for the checks.
+2. Check the pull request.
+
+       bashy paid-work job check SPRINT STORY --pr N
+
+   It reads GitHub, prints the link and every changed file, and verifies the author, the fork, the target branch and the required checks. When all pass, the ledger records this commit as the bidder's delivery. A new commit needs a new check. If you first look after the deadline, `--late-ok REASON` records why you accept that.
+3. Open the link and read every changed file and the checks.
+4. Approve the exact commit you read. `job check` prints the command.
+
+       bashy paid-work job approve SPRINT STORY --reviewed SHA
+
+   Files that change a workflow, a script, the build, a package or a test are marked. When there are such files, the approval must name each one with `--confirm-file NAME`. The approval merges the pull request and accepts the story. The merge endpoint has no condition on the base branch, so the tool checks the branch again after merging and stops acceptance and payment if it changed.
+
+## Owner: pay
+
+Choose the environment every time. `--sandbox` uses PayPal's test site with test accounts. No real money moves and the story stays unpaid. `--real-money` pays from your live account and records the story as paid.
+
+    bashy ask --name "sandbox client ID" --stdout | bashy secret set paypal/sandbox-client-id
+    bashy ask --name "sandbox secret" --stdout | bashy secret set paypal/sandbox-secret
+    bashy secret exec paypal/sandbox-client-id=PAYPAL_CLIENT_ID paypal/sandbox-secret=PAYPAL_CLIENT_SECRET -- \
+      bashy paid-work job pay SPRINT STORY --email EMAIL --sandbox
+
+The first run raises an approval that shows the environment, the amount and the address. Read it with `bashy approve list` and `bashy approve show ID`, allow it with `bashy approve allow ID --option yes`, then run the same command again. The live credentials are `paypal/client-id` and `paypal/secret`.
+
+- `--dry-run` prints the payout and sends nothing.
+- `--paypal-email ADDRESS` pays to another PayPal address of the contractor. The approval then names both addresses.
+- To record a payment made in another way: `bashy sprint budget paid SPRINT STORY --venue other --ref RECEIPT`.
+
+A story is paid once.
+
+## Clean up
+
+    bashy group open TEAM --close
+    bashy paid-work job delete SPRINT
+    bashy member rm EMAIL
+    bashy group delete TEAM
+    bashy shape scope rm shape --app APP
+    bashy app retire APP && bashy app rm APP
+    bashy sprint stop SPRINT --force
+
+`job delete` removes the local job record. The sprint and its ledger stay as a record.
+
+GitHub documentation: [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets), [branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), [fork workflow approval](https://docs.github.com/en/actions/managing-workflow-runs/approving-workflow-runs-from-public-forks), [pull request merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request).
+
+For a first run use one branch, one story and a small amount.
 
 ## Owner recovery
 
-If you merged the checked commit in the browser, sign in with the same GitHub account and run `job approve SPRINT STORY --reviewed SHA`. The ledger records the GitHub merger ID and time after fresh verification. For a different merged head, inspect the diff and revert any unreviewed change before requesting a replacement PR.
+If you merged the checked commit in the browser, sign in with the same GitHub account and run `job approve SPRINT STORY --reviewed SHA` with the same `--confirm-file` names that `job check` printed. The ledger records the GitHub merger ID and time after fresh verification. For a different merged head, inspect the diff and revert any unreviewed change before requesting a replacement PR.
 
 For a pending intent, use `job abandon SPRINT STORY --reason TEXT` only after the PR is closed without merge or merged into a different branch. Then use `job rebind SPRINT STORY --pr N --reason TEXT` and check the new PR. Abandonment cannot approve or pay the story.
 
-Retry a pending payment approval after the owner allows it. For an unknown outcome, check the service before doing anything else. If the service confirms a payout, use the full story ID and its receipt with `sprint budget paid SPRINT STORY --venue paypal --ref RECEIPT`. If the service confirms that nothing was sent (for example the sign-in was missing or the payout was refused), the owner removes that one payment's folder under `$BASHY_HOME/paid-work/payments` and runs `job pay` again; never remove it on a guess. Before the first payout, have the service's sign-in in place. On the repository, turn off squash and rebase merging: the tool can only verify a merge commit. Keep the owner's payment reservations under `$BASHY_HOME/paid-work/payments` with the ledger.
+Retry a pending payment approval after the owner allows it. `Nothing was sent` means that no payout request was made: correct the sign-in or the approval and run the same command again. For an unknown outcome, check the service before doing anything else. If the service confirms a payout, use the full story ID and its receipt with `sprint budget paid SPRINT STORY --venue paypal --ref RECEIPT`. If the service confirms that nothing was sent, the owner removes that one payment's folder under `$BASHY_HOME/paid-work/payments` and runs `job pay` again; never remove it on a guess. Keep the owner's payment reservations under `$BASHY_HOME/paid-work/payments` with the ledger.

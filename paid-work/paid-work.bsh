@@ -21,8 +21,9 @@ Owner:
     bashy paid-work job check SPRINT STORY --pr N [--late-ok REASON]
     bashy paid-work job abandon SPRINT STORY --reason TEXT
     bashy paid-work job rebind SPRINT STORY --pr N --reason TEXT
-    bashy paid-work job approve SPRINT STORY --reviewed SHA
-    bashy paid-work job pay SPRINT STORY [--milestone ID | --email EMAIL | --ref RECEIPT]
+    bashy paid-work job approve SPRINT STORY --reviewed SHA [--confirm-file NAME]...
+    bashy paid-work job pay SPRINT STORY --email EMAIL --sandbox|--real-money [--paypal-email EMAIL] [--dry-run]
+    bashy paid-work job pay SPRINT STORY [--milestone ID | --ref RECEIPT]
 
 Contractor:
 
@@ -48,16 +49,29 @@ in this part uses a public repository, the contractor's fork and a pull request;
 onboarding grants no repository write access.
 
 For repository work, checks are comma separated `name@app-id` entries. The
-owner runs `job check --pr N`, reviews every changed file and the checks, then
-runs `job approve --reviewed SHA` for the exact PR head.
-The public repository needs required checks, a protected default branch,
-merge commits and owner-only merge permission.
-
-Before submitting, the contractor runs:
+contractor works on their own computer: fork the repository, push a branch to
+the fork, open a pull request and send its number to the owner.
 
     bashy gh repo fork OWNER/REPO --clone=false
+    bashy gh pr create --repo OWNER/REPO --head LOGIN:BRANCH
+
+The owner runs `job check --pr N`. When the author, fork, branch and checks are
+right, the ledger records that commit as the bidder's delivery; a new commit
+needs a new check. The owner reads every changed file and runs `job approve
+--reviewed SHA` for that exact commit. Files that change a workflow, script,
+build, package or test are marked, and the approval must name each of them
+with `--confirm-file`; `job check` prints the complete command. The public
+repository needs required checks, a protected default branch, merge commits
+and owner-only merge permission.
+
+`work claim`, `work submit`, `work status` and `work claim-pay` are for a
+contractor who works on the owner's board. Such a contractor sets the remotes
+of a shaped app before submitting:
+
     bashy shape remote set upstream https://github.com/OWNER/REPO.git --app APP
     bashy shape remote set org https://github.com/LOGIN/REPO.git --app APP
+
+README.md in this folder leads through a whole job from the first command.
 
 Use job create --self-work only
 when the sprint owner performs the work on a directory job.
@@ -70,8 +84,11 @@ confirmed award still requires onboarding. Only loopback fixtures can run.
 
 Payment follows the venue of the accepted bid: `freelancer` releases the
 story's milestone on Freelancer.com (`bashy freelancer milestone release`),
-`directory` pays from the owner's own PayPal account (`bashy paypal payout`),
-anything else records the owner's confirmation (`--ref`). Each send waits for
+`directory` pays from the owner's own PayPal account (`bashy paypal payout`):
+`--sandbox` is PayPal's test site and leaves the story unpaid, `--real-money`
+is the live account. `--paypal-email` pays to another address of the
+contractor, and the approval names both.
+Anything else records the owner's confirmation (`--ref`). Each send waits for
 the owner's approval (exit 6, `pending`); rerun the same command once it is
 allowed. Only a sent or already-sent payment is recorded, once, with
 `bashy sprint budget paid`. dhnt holds and moves no money.
@@ -235,56 +252,125 @@ func Comparison(base, head string) string {
 	return base + "..." + head
 }
 
-func FileList(doc string) string {
+// marked reports a path that can change how the project is built or checked.
+func marked(name string) bool {
+	lower := strings.ToLower(name)
+	switch path.Base(lower) {
+	case "makefile", "conftest.py", "action.yml", "action.yaml", "setup.py", "package.json", "build.rs", "dockerfile":
+		return true
+	}
+	return strings.HasPrefix(lower, ".github/") ||
+		strings.HasPrefix(lower, ".circleci/") ||
+		strings.Contains(lower, "workflow") ||
+		strings.Contains(lower, "/scripts/") ||
+		strings.HasPrefix(lower, "scripts/") ||
+		strings.Contains(lower, "/test") ||
+		strings.HasPrefix(lower, "test") ||
+		strings.Contains(lower, "_test.") ||
+		strings.Contains(lower, "/build") ||
+		strings.HasPrefix(lower, "build") ||
+		strings.Contains(lower, "package") ||
+		strings.HasPrefix(lower, "makefile") ||
+		strings.HasSuffix(lower, ".sh") ||
+		strings.HasSuffix(lower, ".bsh") ||
+		strings.HasSuffix(lower, "dockerfile") ||
+		strings.HasSuffix(lower, "go.mod") ||
+		strings.HasSuffix(lower, "go.sum") ||
+		strings.HasSuffix(lower, "cargo.toml") ||
+		strings.HasSuffix(lower, "pyproject.toml") ||
+		strings.HasSuffix(lower, "requirements.txt") ||
+		strings.HasSuffix(lower, "pom.xml") ||
+		strings.HasSuffix(lower, "build.gradle") ||
+		strings.HasSuffix(lower, "cmakelists.txt") ||
+		strings.HasSuffix(lower, ".bzl")
+}
+
+type changedFile struct {
+	Filename string `json:"filename"`
+	Previous string `json:"previous_filename"`
+}
+
+func changedFiles(doc string) []changedFile {
 	var comparison struct{ Files json.RawMessage }
-	if json.Unmarshal([]byte(doc), &comparison) != nil {
-		return ""
+	var files []changedFile
+	if json.Unmarshal([]byte(doc), &comparison) != nil || json.Unmarshal(comparison.Files, &files) != nil || len(files) > 100 {
+		return nil
 	}
-	var files []struct {
-		Filename string `json:"filename"`
-		Previous string `json:"previous_filename"`
+	for _, f := range files {
+		if f.Filename == "" {
+			return nil
+		}
 	}
-	if json.Unmarshal(comparison.Files, &files) != nil || len(files) == 0 || len(files) > 100 {
+	return files
+}
+
+// MarkedNames lists each marked path once, on its own line. A path with
+// unusual characters has its escaped form, so a line names one path only.
+func MarkedNames(doc string) string {
+	names, seen := []string{}, map[string]bool{}
+	for _, f := range changedFiles(doc) {
+		if !marked(f.Filename) && !marked(f.Previous) {
+			continue
+		}
+		for _, name := range []string{f.Filename, f.Previous} {
+			if q := strconv.QuoteToASCII(name); q != "\""+name+"\"" {
+				name = q
+			}
+			if name != "" && !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
+		}
+	}
+	return strings.Join(names, "\n")
+}
+
+// ConfirmFlags prints the flags that name every marked path.
+func ConfirmFlags(names string) string {
+	out := []string{}
+	for _, name := range strings.Split(names, "\n") {
+		if name != "" {
+			out = append(out, "--confirm-file '"+strings.ReplaceAll(name, "'", "'\\''")+"'")
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// Confirmed compares the owner's names with the marked paths: all of them,
+// and nothing else.
+func Confirmed(names, given string) string {
+	want, got := map[string]bool{}, map[string]bool{}
+	for _, name := range strings.Split(names, "\n") {
+		if name != "" {
+			want[name] = true
+		}
+	}
+	for _, name := range strings.Split(given, "\n") {
+		if name != "" {
+			got[name] = true
+		}
+	}
+	if len(want) != len(got) {
+		return "no"
+	}
+	for name := range want {
+		if !got[name] {
+			return "no"
+		}
+	}
+	return "yes"
+}
+
+func FileList(doc string) string {
+	files := changedFiles(doc)
+	if len(files) == 0 {
 		return ""
 	}
 	lines := []string{}
 	for _, f := range files {
-		if f.Filename == "" {
-			return ""
-		}
 		mark := ""
-		for _, name := range []string{f.Filename, f.Previous} {
-			lower := strings.ToLower(name)
-			switch path.Base(lower) {
-			case "makefile", "conftest.py", "action.yml", "action.yaml", "setup.py", "package.json", "build.rs", "dockerfile":
-				mark = " [workflow/script/build/package/test]"
-			}
-			if strings.HasPrefix(lower, ".github/") ||
-				strings.HasPrefix(lower, ".circleci/") ||
-				strings.Contains(lower, "workflow") ||
-				strings.Contains(lower, "/scripts/") ||
-				strings.HasPrefix(lower, "scripts/") ||
-				strings.Contains(lower, "/test") ||
-				strings.HasPrefix(lower, "test") ||
-				strings.Contains(lower, "_test.") ||
-				strings.Contains(lower, "/build") ||
-				strings.HasPrefix(lower, "build") ||
-				strings.Contains(lower, "package") ||
-				strings.HasPrefix(lower, "makefile") ||
-				strings.HasSuffix(lower, ".sh") ||
-				strings.HasSuffix(lower, ".bsh") ||
-				strings.HasSuffix(lower, "dockerfile") ||
-				strings.HasSuffix(lower, "go.mod") ||
-				strings.HasSuffix(lower, "go.sum") ||
-				strings.HasSuffix(lower, "cargo.toml") ||
-				strings.HasSuffix(lower, "pyproject.toml") ||
-				strings.HasSuffix(lower, "requirements.txt") ||
-				strings.HasSuffix(lower, "pom.xml") ||
-				strings.HasSuffix(lower, "build.gradle") ||
-				strings.HasSuffix(lower, "cmakelists.txt") ||
-				strings.HasSuffix(lower, ".bzl") {
-				mark = " [workflow/script/build/package/test]"
-			}
+		if marked(f.Filename) || marked(f.Previous) {
+			mark = " [workflow/script/build/package/test]"
 		}
 		line := strconv.QuoteToASCII(f.Filename)
 		if f.Previous != "" {
@@ -308,6 +394,12 @@ func MergeProof(doc, head string) string {
  if json.Unmarshal([]byte(doc),&c)!=nil || len(c.Parents)!=2 || len(c.SHA)!=40 {return ""}
  for _,p:=range c.Parents {if p.SHA==head {return c.SHA}}
  return ""
+}
+
+// AwardRef names one award by its own values, so repeating it is recognized.
+func AwardRef(sprint, bidder, email, amount, venue string) string {
+	b, _ := json.Marshal([]string{sprint, bidder, email, amount, venue})
+	return fmt.Sprintf("award-%x", sha256.Sum256(b))[:18]
 }
 
 func LastDelivery(doc, story string) string {
@@ -494,7 +586,7 @@ case "${1:-}" in
     job|work|review) ;;
     *) fail "$usage" 2 ;;
 esac
-sourcefile= packfile=
+sourcefile= packfile= sandbox= real= paypal_email= confirmed=
 account= deadline= checks= repository= github= consent= reviewed= late_ok= reason= pr= repo_id= contractor_id= actor_id= base= fork_id= head= merge_sha=
 role=$1; shift
 verb=${1:-}
@@ -505,6 +597,13 @@ dry= min= max= app= team= summary= circle=work-apps venue= title= bidder= email=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --consent) consent=1; shift ;;
+        --sandbox) sandbox=1; shift ;;
+        --real-money) real=1; shift ;;
+        --confirm-file)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Give --confirm-file the name of a marked file." 2
+            case "$2" in *$'\n'*) fail "Give --confirm-file one name as job check prints it." 1 ;; esac
+            confirmed="$confirmed$2"$'\n'; shift 2 ;;
+        --paypal-email) [ "$#" -ge 2 ] || fail "Give --paypal-email a value." 2; paypal_email=$2; shift 2 ;;
         --account|--deadline|--checks|--repository|--github|--reviewed|--late-ok|--reason|--pr)
             [ "$#" -ge 2 ] || fail "Give $1 a value." 2
             case "$1" in
@@ -618,6 +717,10 @@ review_files() {
     files_doc=$("$door" gh api "repos/$repository/compare/$comparison") || fail "GitHub comparison unavailable." 1
     file_list := go.FileList(files_doc)
     [ -n "$file_list" ] || fail "Cannot verify changed files (limit 100)." 1
+    read_names := go.MarkedNames(files_doc)
+    marked_names="$read_names"
+    read_flags := go.ConfirmFlags(marked_names)
+    confirm_flags="$read_flags"
     printf 'https://github.com/%s/pull/%s\nReview aid only. Please read the commit on GitHub: https://github.com/%s/commit/%s\n%s\n' "$repository" "$pr" "$repository" "$checked_head" "$file_list"
 }
 worker_check() {
@@ -638,6 +741,7 @@ worker_check() {
     read_github := go.Get(view, "onboarding.github")
     github="$read_github"
 }
+known_bidder() { "$door" agent show "$bidder" >/dev/null 2>&1 || fail "No agent named $bidder, and the name cannot change after the award. Check bashy agent list, or add it: bashy agent add $bidder --tool TOOL --model MODEL." 2; }
 if [ "$role" = review ]; then
     need SPRINT "$sprint"; need STORY "$story"; shift 2 2>/dev/null || true
     text="$*"; need TEXT "$text"
@@ -666,7 +770,9 @@ case "$role $verb" in
     run sprint budget show "$sprint" --json
     ;;
 "job list")
-    for f in "$jobs"/*.env; do [ -f "$f" ] && { . "$f"; printf '%s %s %s %s\n' "$job_sprint" "$job_app" "$job_team" "${job_venue:--}"; }; done
+    for f in "$jobs"/*.env; do
+        if [ -f "$f" ]; then job_venue=; . "$f"; printf '%s %s %s %s\n' "$job_sprint" "$job_app" "$job_team" "${job_venue:--}"; fi
+    done
     ;;
 "job update")
     need SPRINT "$sprint"; load_job "$sprint"
@@ -688,7 +794,7 @@ case "$role $verb" in
     need SPRINT "$sprint"; load_job "$sprint"
     [ -n "$dry" ] || rm -f "$jobs/$sprint.env"
     printf '{"schema":"bashy-paid-work-v1","status":"deleted","sprint":"%s","venue":"%s","project":"%s"}\n' "$sprint" "${job_venue:-}" "${job_project:-}"
-    [ "${job_venue:-}" = freelancer ] && printf 'paid-work: close project %s on Freelancer.com if it is still open.\n' "$job_project" >&2
+    if [ "${job_venue:-}" = freelancer ]; then printf 'paid-work: close project %s on Freelancer.com if it is still open.\n' "$job_project" >&2; fi
     ;;
 "job post")
     need SPRINT "$sprint"; need --venue "$venue"; load_job "$sprint"
@@ -711,7 +817,7 @@ case "$role $verb" in
             job_project=$project ;;
         directory)
             run directory publish --public --app "$job_app" --json || fail "The directory listing was not published (see above)." 1
-            run group open "$job_team" >/dev/null || fail "Run bashy group open $job_team to enable applications." 1 ;;
+            run group open "$job_team" >/dev/null || fail "The team page did not open (see above). If it has no name yet, run bashy profile card set --group $job_team name=NAME, then the same job post again." 1 ;;
         *) fail "--venue is freelancer or directory." 2 ;;
     esac
     job_venue=$venue job_title=$title
@@ -730,6 +836,10 @@ case "$role $verb" in
 "job award")
     need SPRINT "$sprint"; need --bidder "$bidder"; need --amount "$amount"; load_job "$sprint"
     need "a venue via job post" "$job_venue"
+    if [ -z "$bid" ] && [ "$job_venue" = directory ]; then
+        award_ref := go.AwardRef(sprint, bidder, email, amount, job_venue)
+        bid=$award_ref
+    fi
     set -- sprint budget bid "$sprint" --by "$bidder" --amount "$amount" --venue "$job_venue"
     [ -z "$bid" ] || set -- "$@" --ref "$bid"
     case "$job_venue" in
@@ -737,6 +847,7 @@ case "$role $verb" in
             need --workflow-compatible "$workflow_ok"
             need --bid "$bid"; need --bidder-id "$bidderid"
             [ -z "$email$job_self" ] || fail "Remove --email and keep Freelancer contact on the venue." 2
+            known_bidder
             run "$@" --dry-run >/dev/null || fail "Check the winning bid against bashy sprint budget show $sprint." 1
             out=$(run freelancer award "$bid" --project "$job_project" --bidder-id "$bidderid" --bidder "$bidder" --amount "$amount" --workflow-compatible)
             rc=$?
@@ -748,6 +859,7 @@ case "$role $verb" in
             ;;
         directory)
             need --email "$email"
+            [ -n "$job_self" ] || known_bidder
             run "$@" --dry-run >/dev/null || fail "Check the bid against bashy sprint budget show $sprint." 1
             if [ -n "$job_self" ]; then
                 view=$("$door" sprint budget show "$sprint" --json) || fail "Run bashy sprint budget show $sprint." 1
@@ -869,6 +981,19 @@ case "$role $verb" in
     if [ "$check_result" = passed ]; then
         run sprint budget delivery checks "$sprint" "$story" --head "$head" --result passed --detail "required GitHub checks passed" --json >/dev/null || fail "Could not record passing checks." 1
         printf 'PR %s head %s: required checks passed; owner must review every changed file\n' "$pr" "$head"
+        view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
+        resolve_story
+        line := go.Story(view, story)
+        rest=${line#*|}
+        if [ "${rest%%|*}" != submitted ]; then
+            printf 'paid-work: this bashy does not record the pull request as a delivery, so job approve will refuse it. Update bashy, then run job check again.\n' >&2
+            exit 0
+        fi
+        printf 'PR %s commit %s is recorded as the delivery of %s\n' "$pr" "$head" "${rest#*|}"
+        if [ -n "$confirm_flags" ]; then
+            printf 'This pull request changes how the project is built or tested. Read the marked files; the approval must name them.\n'
+        fi
+        printf 'After reading every file: bashy paid-work job approve %s %s --reviewed %s%s\n' "$sprint" "$story" "$head" "${confirm_flags:+ $confirm_flags}"
     else
         run sprint budget delivery checks "$sprint" "$story" --head "$head" --result failed --detail "$check_result" --json >/dev/null || fail "Could not record failing checks." 1
         fail "PR $pr head $head: $check_result; run paid-work job check again." 1
@@ -895,6 +1020,12 @@ case "$role $verb" in
     [ "$state" != abandoned ] || fail "Abandoned intent. Use job rebind with another PR." 1
     [ "$checked_result" = passed ] || fail "Latest attempt has not passed; run paid-work job check $sprint $story --pr $pr." 1
     if [ "$reviewed" != "$checked_head" ]; then
+        now_doc=$("$door" gh api "repos/$repository/pulls/$pr" 2>/dev/null) || now_doc=
+        now_head := go.Get(now_doc, "head.sha")
+        now_state := go.Get(now_doc, "state")
+        if [ "$now_state" = open ] && [ -n "$now_head" ] && [ "$now_head" != "$checked_head" ]; then
+            fail "PR $pr now has commit $now_head, which was not checked; the last checked commit is $checked_head. Run paid-work job check $sprint $story --pr $pr, read the files again, then approve with --reviewed." 1
+        fi
         review_files
         fail "Approve needs --reviewed with the exact checked head SHA after owner review. If another head was merged, inspect and revert any unreviewed changes on GitHub." 1
     fi
@@ -914,6 +1045,11 @@ case "$role $verb" in
         check_result := go.CheckProof(checks_doc, required, head)
         [ "$check_result" = passed ] || fail "Required checks changed before intent: $check_result." 1
         review_files
+        names_ok := go.Confirmed(marked_names, confirmed)
+        if [ "$names_ok" != yes ]; then
+            [ -n "$confirm_flags" ] || fail "No file of this pull request needs --confirm-file. Leave it out." 1
+            fail "This pull request changes how the project is built or tested. Read the marked files, then name exactly these: $confirm_flags" 1
+        fi
         github_pr
         [ "$pr_state" = "$initial_state" ] && [ "$head" = "$checked_head" ] && [ "$base" = "$checked_base" ] || fail "PR changed before intent; no merge attempted." 1
         run sprint budget delivery preflight "$sprint" "$story" --head "$head" --json >/dev/null || fail "Sprint accept preflight failed; no merge attempted." 1
@@ -944,7 +1080,9 @@ case "$role $verb" in
     accepted_line := go.Story(view, story)
     accepted_rest=${accepted_line#*|}; story_status=${accepted_rest%%|*}
     if [ "$story_status" != done ]; then
-        run sprint accept "$sprint" "$story" -m "verified PR $pr merge $merge_sha" || fail "Merge recorded; complete sprint accept for this story." 1
+        note=
+        [ -z "$confirmed" ] || note="; owner confirmed ${confirmed//$'\n'/ }"
+        run sprint accept "$sprint" "$story" -m "verified PR $pr merge $merge_sha$note" || fail "Merge recorded; complete sprint accept for this story." 1
     fi
     if [ "$state" != accepted ]; then
         run sprint budget delivery accepted "$sprint" "$story" --head "$head" --json >/dev/null || fail "Story accepted; record the accepted time." 1
@@ -984,17 +1122,26 @@ case "$role $verb" in
         verified_merge := go.MergeProof(commit_doc, head)
         [ "$verified_merge" = "$recorded_merge" ] || fail "Merge parent differs from accepted head; no payment." 1
     fi
+    environment=
+    if [ "$v" = directory ]; then
+        case "$sandbox$real" in 1) ;; *) fail "Choose one: --sandbox (PayPal's test site, no real money, story stays unpaid) or --real-money." 2 ;; esac
+        environment=--real-money
+        [ -z "$sandbox" ] || environment=--sandbox
+    else
+        [ -z "$sandbox$real$paypal_email" ] || fail "--sandbox, --real-money and --paypal-email are for PayPal payments of a directory job." 2
+    fi
     payvenue=$v
     if [ "$v" = directory ]; then
         payvenue=paypal
         [ "$contracted" != true ] || [ "$email" = "$job_email" ] || fail "Pay the selected circle member with --email." 2
     fi
-    run sprint budget paid "$sprint" "$story" --venue "$payvenue" --dry-run >/dev/null || fail "Have the owner verify acceptance with bashy sprint budget show $sprint." 1
+    "$door" sprint budget paid "$sprint" "$story" --venue "$payvenue" --dry-run >/dev/null || fail "Have the owner verify acceptance with bashy sprint budget show $sprint." 1
     payment_key := go.PaymentKey(view, sprint, story)
     [ -n "$payment_key" ] || fail "Missing contract payment key." 1
     # Atomic reservation survives lost replies and ledger failures. Only the
     # explicit pre-send approval-pending response permits an automatic retry.
     guard="$home/paid-work/payments/$payment_key"
+    [ -z "$sandbox" ] || guard="$home/paid-work/payments/sandbox-$payment_key"
     case "$v" in
         directory) need --email "$email" ;;
         freelancer) need --milestone "$milestone" ;;
@@ -1011,18 +1158,28 @@ case "$role $verb" in
             out=$(run "$@"); rc=$?
             pvenue=freelancer pref=$milestone ;;
         directory)
-            out=$(run paypal payout --to "$email" --amount "$price" --ref "story $story" --payment-key "$payment_key"); rc=$?
+            set -- paypal payout --to "${paypal_email:-$email}" --amount "$price" --ref "story $story" "$environment" --payment-key "$payment_key"
+            [ -z "$paypal_email" ] || set -- "$@" --member "$email"
+            out=$(run "$@"); rc=$?
             pvenue=paypal pref= ;;
         *)
             need --ref "$ref"
             out='{"status":"confirmed"}'; rc=0
             pvenue=$v pref=$ref ;;
     esac
+    if [ -n "$dry" ]; then
+        printf 'paid-work: preview only; nothing was sent or recorded.\n' >&2
+        exit 0
+    fi
     printf '%s\n' "$out"
     st := go.Get(out, "status")
     if [ "$rc" -eq 6 ] && [ "$st" = pending ]; then
         rmdir "$guard" || fail "Could not release pending payment reservation." 1
         exit 6
+    fi
+    if [ "$rc" -ne 0 ] && [ "$st" = not-sent ]; then
+        rmdir "$guard" || fail "Nothing was sent, but the payment reservation $guard could not be released." 1
+        fail "Nothing was sent (see above). Correct it and run the same command again." "$rc"
     fi
     [ "$rc" -eq 0 ] || fail "Payment outcome unknown. Check the service and reconcile before retrying." 1
     case "$st" in sent|already-sent|confirmed) ;; *) fail "Payment outcome unknown. Check the service and reconcile before retrying." 1 ;; esac
@@ -1030,6 +1187,11 @@ case "$role $verb" in
         batch := go.Get(out, "result.batch_header.payout_batch_id")
         [ -n "$batch" ] || fail "Missing PayPal receipt. Check the service and reconcile the ledger." 1
         pref=$batch
+    fi
+    if [ -n "$sandbox" ]; then
+        rmdir "$guard" || fail "Could not release the sandbox reservation $guard." 1
+        printf 'paid-work: sandbox test finished (%s). No real money moved, and story %s is not recorded as paid.\n' "$pref" "$story" >&2
+        exit 0
     fi
     run sprint budget paid "$sprint" "$story" --venue "$pvenue" --ref "${pref:-$story}" --json || fail "Paid on $pvenue, but the ledger was not updated; rerun bashy sprint budget paid $sprint $story --venue $pvenue --ref ${pref:-REF}." 1
     ;;

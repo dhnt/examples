@@ -10,11 +10,12 @@
 
 ## Part B1: one public repository, one pull request
 
-8. The owner runs `paid-work job check SPRINT STORY --pr N`. It reads GitHub itself, requires an open ready PR from the approved account and fork to the current default branch, and records the head before reading changed files and checks. It prints the PR link and every changed file; workflow, script, build, package and test paths are marked, including the old name of a rename. It reads the PR again after both reads and records passed only for the same head and base.
-9. Required checks are comma separated `name@app-id` entries. Each must be present exactly once on the head from that App ID and complete successfully. A green check never substitutes for reading every changed file. `job approve` requires `--reviewed SHA` for the exact head, repeats files and checks immediately before owner intent, and the ledger records that SHA and reviewer. Missing review prints the link and list again and stops.
+8. The owner runs `paid-work job check SPRINT STORY --pr N`. It reads GitHub itself, requires an open ready PR from the approved account and fork to the current default branch, and records the head before reading changed files and checks. It prints the PR link and every changed file; workflow, script, build, package and test paths are marked, including the old name of a rename. It reads the PR again after both reads and records passed only for the same head and base. Passed checks also record that pull request and commit on the owner's board as the winning bidder's submission, so the contractor needs no access to that board. Failed checks record no submission, and a new head needs a new check.
+9. Required checks are comma separated `name@app-id` entries. Each must be present exactly once on the head from that App ID and complete successfully. A green check never substitutes for reading every changed file. `job approve` requires `--reviewed SHA` for the exact head, repeats files and checks immediately before owner intent, and the ledger records that SHA and reviewer. Missing review prints the link and list again and stops; when the pull request has moved on, it names the new commit instead. If any changed path is marked, `job approve` needs `--confirm-file NAME` for every marked path, both names of a rename included, and for no other path. The acceptance names them.
 10. One repository ID and PR number, and one merge commit, serve one story across this host's sprints. The owner can `job rebind SPRINT STORY --pr N --reason TEXT` before intent. An initial observation after the deadline needs recorded `--late-ok REASON`. All conditions needed by `sprint accept` are preflighted before intent and again under its lock.
 11. Approval records intent, calls GitHub's merge endpoint with the exact head SHA, then confirms the merged PR still targets the default branch and its merge commit has that head as a parent. An open PR with recorded intent can be retried. A deleted fork does not block recovery because its numeric ID was recorded. The endpoint has no base branch precondition: a concurrent retarget may merge elsewhere; the owner is told the actual branch and acceptance and payment stop.
 12. Before payment the owner reads GitHub again and checks merged state, default branch, commit and parent. A program running as the owner's own system user can write the local ledger; contractor agents never run there. Repository jobs cannot use direct acceptance or payment overrides without the verified record. Non-repository jobs keep `job approve --candidate ID`.
+    A directory payment names `--sandbox` or `--real-money`. The choice is in the approval title, the output and the receipt. A sandbox payment uses its own reservation and never records the story as paid. When the payment service was not asked to pay, the reservation is released.
 13. See [README.md](README.md) for the GitHub settings the owner must apply. This part supports one PR on one public repository; offers, a job sheet, `work start`, several repositories and local check execution are outside the contract.
 
 ## Part B2: public workspace start
@@ -31,7 +32,7 @@ Integration finding: there is no `sprint load` command. `sprint show` can derive
 2. Contract for one story.
 3. Choose a small amount.
 4. Read the entire PR on GitHub, including the checks.
-5. Approve with `job approve SPRINT STORY --reviewed SHA` using the exact commit you read.
+5. Approve with `job approve SPRINT STORY --reviewed SHA` using the exact commit you read, and name the marked files.
 
 ## Recovery and review
 

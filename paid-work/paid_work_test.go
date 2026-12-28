@@ -61,10 +61,15 @@ case "$1 $2" in
             printf '{"status":"pending"}\n'
             exit 6
         fi
+        if [ "$FAKE_NOT_SENT" = 1 ]; then
+            printf '{"status":"not-sent"}\n'
+            exit 2
+        fi
         case "$1" in
             paypal) printf '{"status":"sent","result":{"batch_header":{"payout_batch_id":"BATCH"}}}\n' ;;
             freelancer) printf '{"status":"sent"}\n' ;;
         esac ;;
+    "agent show") case "$3" in "Pat Lee"|pat) ;; *) exit 1 ;; esac; printf '{}\n' ;;
     "profile card"|"shape scope"|"member invite"|"contacts add"|"group open"|"group apply") printf '{}\n' ;;
     "group candidates") printf '{"hiring":true,"candidates":[{"email":"pat@example.test"}]}\n' ;;
     "chat send") printf 'to · sent · msg-1\n' ;;
@@ -80,6 +85,7 @@ type rig struct {
 	door, log string
 	budget    string
 	pending   string
+	notSent   string
 	state     string
 	scenario  string
 }
@@ -117,6 +123,7 @@ func (r *rig) run(args ...string) (string, int) {
 		"FAKE_LOG=" + r.log,
 		"FAKE_BUDGET=" + r.budget,
 		"FAKE_PENDING=" + r.pending,
+		"FAKE_NOT_SENT=" + r.notSent,
 		"FAKE_STATE=" + r.state,
 		"FAKE_SCENARIO=" + r.scenario,
 	}
@@ -156,7 +163,7 @@ func TestPaidWorkPaysByVenue(t *testing.T) {
 	const (
 		show    = "sprint\tbudget\tshow\t926\t--json"
 		release = "freelancer\tmilestone\trelease\t31\t--amount\t300.00\t--payee\tPat Lee"
-		payout  = "paypal\tpayout\t--to\tpat@example.test\t--amount\t300.00\t--ref\tstory abcdef123456\t--payment-key\t19c5d57ec3cb8822cb98a71811b304ca83a20d744795938fb06597c31322a564"
+		payout  = "paypal\tpayout\t--to\tpat@example.test\t--amount\t300.00\t--ref\tstory abcdef123456\t--real-money\t--payment-key\t19c5d57ec3cb8822cb98a71811b304ca83a20d744795938fb06597c31322a564"
 		paid    = "sprint\tbudget\tpaid\t926\tabcdef123456\t--venue\t"
 	)
 	for _, tt := range []struct {
@@ -170,10 +177,10 @@ func TestPaidWorkPaysByVenue(t *testing.T) {
 		message     string
 	}{
 		{"freelancer", "freelancer", []string{"--milestone", "31"}, []string{show, paid + "freelancer\t--dry-run", release, paid + "freelancer\t--ref\t31\t--json"}, false, "done", 30000, 0, ""},
-		{"directory", "directory", []string{"--email", "pat@example.test"}, []string{show, paid + "paypal\t--dry-run", payout, paid + "paypal\t--ref\tBATCH\t--json"}, false, "done", 30000, 0, ""},
+		{"directory", "directory", []string{"--email", "pat@example.test", "--real-money"}, []string{show, paid + "paypal\t--dry-run", payout, paid + "paypal\t--ref\tBATCH\t--json"}, false, "done", 30000, 0, ""},
 		{"other venue", "invoice", []string{"--ref", "receipt-1"}, []string{show, paid + "invoice\t--dry-run", paid + "invoice\t--ref\treceipt-1\t--json"}, false, "done", 30000, 0, ""},
 		{"pending freelancer", "freelancer", []string{"--milestone", "31"}, []string{show, paid + "freelancer\t--dry-run", release}, true, "done", 30000, 6, `"status":"pending"`},
-		{"pending directory", "directory", []string{"--email", "pat@example.test"}, []string{show, paid + "paypal\t--dry-run", payout}, true, "done", 30000, 6, `"status":"pending"`},
+		{"pending directory", "directory", []string{"--email", "pat@example.test", "--real-money"}, []string{show, paid + "paypal\t--dry-run", payout}, true, "done", 30000, 6, `"status":"pending"`},
 		{"not done", "freelancer", []string{"--milestone", "31"}, []string{show}, false, "doing", 30000, 2, "bashy paid-work job approve"},
 		{"no price", "freelancer", []string{"--milestone", "31"}, []string{show}, false, "done", 0, 2, "has no price"},
 	} {
@@ -220,6 +227,7 @@ func TestPaidWorkJobComposesVerbs(t *testing.T) {
 		t.Fatalf("screen exited %d: %s", code, out)
 	}
 	r.checkCalls("group\tcandidates\twork-team\t--json")
+	const showAgent = "agent\tshow\tPat Lee"
 	const record = "sprint\tbudget\tbid\t926\t--by\tPat Lee\t--amount\t600\t--venue\tdirectory\t--ref\t7"
 	for _, email := range []string{"other@example.test", "pat@example.test"} {
 		out, code := r.run("job", "award", "926", "--bidder", "Pat Lee", "--email", email, "--amount", "600", "--bid", "7")
@@ -227,13 +235,13 @@ func TestPaidWorkJobComposesVerbs(t *testing.T) {
 			if code == 0 {
 				t.Fatalf("non-applicant accepted: %s", out)
 			}
-			r.checkCalls(record+"\t--dry-run", "group\tcandidates\twork-team\t--json")
+			r.checkCalls(showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json")
 			continue
 		}
 		if code != 0 {
 			t.Fatalf("directory award exited %d: %s", code, out)
 		}
-		r.checkCalls(record+"\t--dry-run", "group\tcandidates\twork-team\t--json", record,
+		r.checkCalls(showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json", record,
 			"member\tinvite\tpat@example.test\t--circle\tbike-contractors")
 	}
 }
@@ -260,12 +268,13 @@ func TestPaidWorkFreelancerAward(t *testing.T) {
 	if _, code := r.run(append(award, "900")...); code == 0 {
 		t.Fatal("over-budget award allowed")
 	}
+	const showAgent = "agent\tshow\tPat Lee"
 	const record = "sprint\tbudget\tbid\t926\t--by\tPat Lee\t--amount\t600\t--venue\tfreelancer\t--ref\t7"
-	r.checkCalls(strings.Replace(record, "600", "900", 1) + "\t--dry-run")
+	r.checkCalls(showAgent, strings.Replace(record, "600", "900", 1)+"\t--dry-run")
 	if out, code := r.run(append(award, "600")...); code != 0 {
 		t.Fatalf("award: %d %s", code, out)
 	}
-	r.checkCalls(record+"\t--dry-run", "freelancer\taward\t7\t--project\t101\t--bidder-id\t55\t--bidder\tPat Lee\t--amount\t600\t--workflow-compatible", record)
+	r.checkCalls(showAgent, record+"\t--dry-run", "freelancer\taward\t7\t--project\t101\t--bidder-id\t55\t--bidder\tPat Lee\t--amount\t600\t--workflow-compatible", record)
 }
 
 func TestPaidWorkSelfOnly(t *testing.T) {
@@ -285,5 +294,5 @@ func TestPaidWorkSelfOnly(t *testing.T) {
 	if _, code := r.run("job", "award", "926", "--email", "pat@example.test", "--bidder", "someone-else", "--amount", "600"); code == 0 {
 		t.Fatal("self-work awarded to a different agent")
 	}
-	r.checkCalls("sprint\tbudget\tbid\t926\t--by\tsomeone-else\t--amount\t600\t--venue\tdirectory\t--dry-run", "sprint\tbudget\tshow\t926\t--json")
+	r.checkCalls("sprint\tbudget\tbid\t926\t--by\tsomeone-else\t--amount\t600\t--venue\tdirectory\t--ref\taward-c8bcedcddedd\t--dry-run", "sprint\tbudget\tshow\t926\t--json")
 }

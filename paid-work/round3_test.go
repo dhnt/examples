@@ -26,13 +26,13 @@ func TestRound3Pay(t *testing.T) {
 			t.Fatal(o)
 		}
 		for _, s := range []string{"story12", "story123456"} {
-			o, c := r.run("job", "pay", "1", s, "--email", "worker@example.test")
+			o, c := r.run("job", "pay", "1", s, "--email", "worker@example.test", "--real-money")
 			if c == 0 || s == "story123456" && !strings.Contains(o, "reconcile") {
 				t.Errorf("retry %s", o)
 			}
 		}
 		b, _ := os.ReadFile(r.state + ".pay")
-		if strings.Count(string(b), "paypal payout") != 1 || !strings.Contains(string(b), "story story123456 --payment-key ") {
+		if strings.Count(string(b), "paypal payout") != 1 || !strings.Contains(string(b), "story story123456 --real-money --payment-key ") {
 			t.Errorf("calls %s", b)
 		}
 	}
