@@ -154,7 +154,7 @@ stock is reserved. Keep the browser receipt or the original API request
    as the user running this server. Keep the registered script accessible.
 2. Set the following in the server's launch shell. Replace example values
    with the instructions intended for buyers. Remove any entries you do
-   not want to offer. PayPal and Venmo accept HTTPS links or plain text.
+   not want to offer. PayPal and Venmo accept HTTPS links or plain text. Square takes an HTTPS payment link.
    Cash and Zelle accept text. No Stripe account is involved.
 
    ```sh
@@ -162,7 +162,8 @@ stock is reserved. Keep the browser receipt or the original API request
      {"kind":"cash","label":"Cash","text":"Pay at pickup"},
      {"kind":"paypal","label":"PayPal","link":"https://example.invalid/pay"},
      {"kind":"venmo","label":"Venmo","text":"Ask for the payment handle"},
-     {"kind":"zelle","label":"Zelle","text":"Use the pickup number as your memo"}
+     {"kind":"zelle","label":"Zelle","text":"Use the pickup number as your memo"},
+     {"kind":"square","label":"Square","link":"https://example.invalid/square"}
    ]'
    ```
 
@@ -172,7 +173,9 @@ stock is reserved. Keep the browser receipt or the original API request
    return the money manually.
 
    Start the shop with staff access. On **Staff**, verify the money arrived
-   independently, then choose **Confirm payment received** before pickup.
+   independently, then choose **Record cash or other manual payment** before pickup.
+   A helper with permission to update orders can record cash. If a Stripe
+   link is still open, Staff shows a warning until Stripe can be checked.
    A buyer message or return page never confirms a payment.
 
 ### Try Pay now in your own Stripe sandbox
@@ -205,7 +208,8 @@ stock is reserved. Keep the browser receipt or the original API request
    in the payment-options README, with the full ID from `bashy storefront
    list orders --json`, total cents, and the exact item summary from the
    approval (e.g. `2 × Desk lamp`). Approve and repeat. Check payment again
-   before closing the order. A refund does not automatically relist stock.
+   before closing the order. When Staff says **refunded**, select **Relist items**
+   to put the items back on sale.
 
 Keep the server running for expiry checks. It checks at startup and at
 intervals of up to one minute, plus service latency. Cancellation and expiry
@@ -221,9 +225,9 @@ Alternatively, open the original Stripe sandbox, close the link, expire any
 open Checkout Sessions, and verify that no payment was received. Then, as the
 owner, confirm those steps on **Staff** and select **Release reservation by
 hand**. The test-payment label applies to Stripe payments in test mode. Owner
-confirmations of cash, Zelle, PayPal or Venmo record real money.
+confirmations of cash, Zelle, PayPal, Venmo or Square record real money.
 
-Run `go test ./...` here and `go test -v` in `storefront/integration` in the
+Run `go test ./...` here and `go test -v` in `garage-sale/integration` in the
 examples checkout. The latter runs the server and Bash# skill with a local
 approval delegate and Stripe stand-in. It cannot verify real permissions,
 wallet availability or the hosted checkout experience.

@@ -178,9 +178,17 @@ func (s *shop) deleteAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Only the owner can cancel this order.", 403)
 			return
 		}
-		v, err := s.settle(id, "cancel")
+		action := "cancel"
+		if s.records.Orders[i].Receipt.Status == "refunded" {
+			action = "relist"
+		}
+		v, err := s.settle(id, action)
 		if err != nil && publicPaymentError(err.Error()) {
 			http.Error(w, err.Error(), 409)
+			return
+		}
+		if err == nil && action == "relist" {
+			pickupJSON(w, 200, map[string]string{"id": id, "message": "Relisted."})
 			return
 		}
 		if err != nil || v.Status != "cancelled" && v.Status != "expired" {
@@ -225,10 +233,20 @@ func (s *shop) today(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	rows := []todayRow{}
 	if res.can("orders", 'r') {
-		open, visits, day := 0, 0, time.Now().Format(time.DateOnly)
+		open, visits, reserved, paymentAlerts, secondPayments, day := 0, 0, 0, 0, 0, time.Now().Format(time.DateOnly)
 		for _, o := range s.records.Orders {
+			if o.Payment != nil && o.Payment.Warning != "" {
+				if o.Payment.Warning == secondPaymentWarning {
+					secondPayments++
+				} else {
+					paymentAlerts++
+				}
+			}
 			if o.Receipt != nil && o.Receipt.Status == "open" {
 				open++
+				for _, line := range o.Lines {
+					reserved += line.Quantity
+				}
 			}
 		}
 		for _, b := range s.records.Bookings {
@@ -239,6 +257,19 @@ func (s *shop) today(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows,
 			todayRow{ID: "orders", Title: plural(open, "open order", "open orders"), Count: open, Next: "bashy storefront orders"},
 			todayRow{ID: "bookings", Title: plural(visits, "upcoming visit", "upcoming visits"), Count: visits, Next: "bashy storefront bookings"})
+		if res.Name == "owner" && secondPayments > 0 {
+			rows = append(rows, todayRow{ID: "second-payments", Title: plural(secondPayments, "second payment needs review", "second payments need review"), Count: secondPayments, Next: "bashy storefront orders"})
+		}
+		if res.Name == "owner" && paymentAlerts > 0 {
+			rows = append(rows, todayRow{ID: "payments", Title: plural(paymentAlerts, "payment needs review", "payments need review"), Count: paymentAlerts, Next: "bashy storefront orders"})
+		}
+		if res.Name == "owner" && s.catalog.GarageSale {
+			rows[0].Title = plural(reserved, "item reserved and waiting", "items reserved and waiting")
+			rows[0].Count = reserved
+			if s.catalog.Name == "" {
+				rows = append(rows, todayRow{ID: "name", Title: "Choose a name for your sale", Next: "staff"})
+			}
+		}
 	} else {
 		stocked := 0
 		for _, i := range s.inventory() {

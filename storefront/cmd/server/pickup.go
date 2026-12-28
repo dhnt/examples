@@ -22,17 +22,19 @@ type pickupLine struct {
 }
 
 type pickupReceipt struct {
-	TestNotice string       `json:"test_notice,omitempty"`
-	Schema     string       `json:"schema"`
-	ID         string       `json:"id"`
-	Kind       string       `json:"kind"`
-	Status     string       `json:"status"`
-	CreatedAt  string       `json:"created_at"`
-	Slot       string       `json:"slot,omitempty"`
-	Lines      []pickupLine `json:"lines"`
-	Message    string       `json:"message,omitempty"`
-	Currency   string       `json:"currency"`
-	Total      int64        `json:"total_cents"`
+	ShippingCents *int64       `json:"shipping_cents,omitempty"`
+	Shop          string       `json:"shop,omitempty"`
+	TestNotice    string       `json:"test_notice,omitempty"`
+	Schema        string       `json:"schema"`
+	ID            string       `json:"id"`
+	Kind          string       `json:"kind"`
+	Status        string       `json:"status"`
+	CreatedAt     string       `json:"created_at"`
+	Slot          string       `json:"slot,omitempty"`
+	Lines         []pickupLine `json:"lines"`
+	Message       string       `json:"message,omitempty"`
+	Currency      string       `json:"currency"`
+	Total         int64        `json:"total_cents"`
 }
 
 // Number is the short order number the buyer names at pickup: the start of
@@ -85,22 +87,23 @@ func (s *shop) publicCatalog(w http.ResponseWriter, r *http.Request) {
 		checkout = ""
 	}
 	pickupJSON(w, http.StatusOK, struct {
-		Schema      string            `json:"schema"`
-		Title       string            `json:"title"`
-		Terms       string            `json:"terms"`
-		OrderURL    string            `json:"order_url"`
-		BookingURL  string            `json:"booking_url"`
-		Hours       map[string]string `json:"hours"`
-		Currency    string            `json:"currency"`
-		Room        string            `json:"room,omitempty"`
-		SellerAgent string            `json:"seller_agent,omitempty"`
-		Checkout    string            `json:"checkout_url,omitempty"`
-		Items       []item            `json:"items"`
-		Options     []visitorOption   `json:"options"`
-		RecordsURL  string            `json:"records_url"`
-		You         map[string]any    `json:"you"`
+		ShippingCents *int64            `json:"shipping_cents,omitempty"`
+		Schema        string            `json:"schema"`
+		Title         string            `json:"title"`
+		Terms         string            `json:"terms"`
+		OrderURL      string            `json:"order_url"`
+		BookingURL    string            `json:"booking_url"`
+		Hours         map[string]string `json:"hours"`
+		Currency      string            `json:"currency"`
+		Room          string            `json:"room,omitempty"`
+		SellerAgent   string            `json:"seller_agent,omitempty"`
+		Checkout      string            `json:"checkout_url,omitempty"`
+		Items         []item            `json:"items"`
+		Options       []visitorOption   `json:"options"`
+		RecordsURL    string            `json:"records_url"`
+		You           map[string]any    `json:"you"`
 	}{
-		Schema: "dhnt.storefront/v1", Title: "Storefront", Terms: "Reserve for pickup. " + payment(),
+		ShippingCents: s.shipping(), Schema: "dhnt.storefront/v1", Title: s.title(), Terms: "Reserve for pickup. " + payment(),
 		OrderURL: "/api/orders", BookingURL: "/api/bookings", Hours: s.catalog.Hours, Currency: "USD", Room: os.Getenv("STOREFRONT_ROOM"),
 		SellerAgent: os.Getenv("STOREFRONT_SELLER_AGENT"), Checkout: checkout,
 		Items: items, Options: s.blueprint.Options, RecordsURL: "/api/{kind}",
@@ -134,7 +137,7 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	receipt := &pickupReceipt{
-		Schema: "dhnt.order/v1", ID: id, Kind: "pickup", Status: "open", Currency: "USD",
+		Shop: s.receiptTitle(), Schema: "dhnt.order/v1", ID: id, Kind: "pickup", Status: "open", Currency: "USD",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	order := order{Name: name, Contact: address, Lines: make(map[string]line), Receipt: receipt, RequestHash: hash}
@@ -144,7 +147,11 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		n, err := strconv.Atoi(r.PostForm.Get(key))
-		if err != nil || n < 1 || n > 1000 || n > item.Stock || item.Price < 0 {
+		if err == nil && n > item.Stock && n <= 1000 {
+			http.Error(w, item.Name+" was just taken. Review the current offer.", http.StatusConflict)
+			return
+		}
+		if err != nil || n < 1 || n > 1000 || item.Price < 0 {
 			http.Error(w, "Quantity or price changed. Run bashy apps compare and review the current offer.", http.StatusConflict)
 			return
 		}
@@ -156,10 +163,19 @@ func (s *shop) reservePickup(w http.ResponseWriter, r *http.Request) {
 		receipt.Lines = append(receipt.Lines, pickupLine{item.ID, item.Name, n, item.Price})
 		order.Total += int64(n) * item.Price
 	}
-	if len(receipt.Lines) == 0 || len(r.PostForm) != 4+len(receipt.Lines) || total != order.Total {
+	charge, ok := s.delivery(w, r, receipt)
+	if !ok {
+		return
+	}
+	fields := 4 + len(receipt.Lines)
+	if r.PostForm.Has("delivery") {
+		fields++
+	}
+	if len(receipt.Lines) == 0 || len(r.PostForm) != fields || charge > total-order.Total || total != order.Total+charge {
 		http.Error(w, "Items or price do not match the reviewed order. Run bashy apps compare and request a new quote.", http.StatusConflict)
 		return
 	}
+	order.Total += charge
 	receipt.Total = order.Total
 	if !s.preparePayment(w, &order) {
 		return

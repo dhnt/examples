@@ -52,7 +52,7 @@ files=(README.md storefront.bsh go.mod contract.bsh checks/go.bsh shaped.json si
     spec/shop/cmd/server/catalog.json spec/shop/cmd/server/facets.json
     cmd/server/main.go cmd/server/payments.go cmd/server/pickup.go cmd/server/records.go cmd/server/facets.go
     cmd/server/main_test.go cmd/server/payments_test.go cmd/server/cli_test.go cmd/server/facets_test.go
-    cmd/server/pages.html cmd/server/catalog.json cmd/server/facets.json)
+    cmd/server/photos/README.md cmd/server/pages.html cmd/server/catalog.json cmd/server/facets.json)
 url=
 app=${STOREFRONT_APP:-storefront}
 json= report_kind= name= contact= date= max_cents= id=

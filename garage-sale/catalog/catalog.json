@@ -1,0 +1,16 @@
+{
+  "garage_sale": true,
+  "name": "",
+  "items": [
+    {"id":"lamp", "name":"Desk lamp", "price_cents":2400, "condition":"Used, working", "stock":1, "photo":"lamp.png"},
+    {"id":"vase", "name":"Blue vase", "price_cents":800, "condition":"Good", "stock":1, "photo":"vase.png"},
+    {"id":"books", "name":"Set of books", "price_cents":600, "condition":"Used", "stock":1, "photo":"books.png"}
+  ],
+  "hours":{"Saturday":"09:00–13:00"},
+  "pickup_place":"Ask the seller for the pickup spot",
+  "bookings_per_day":8,
+  "payment_options":[
+    {"kind":"cash", "label":"Cash", "text":"Pay at pickup"},
+    {"kind":"paypal", "label":"PayPal", "text":"Ask the seller for their payment details before sending money."}
+  ]
+}

@@ -1,4 +1,4 @@
-module github.com/qiangli/bashy/examples/storefront/integration
+module github.com/qiangli/bashy/examples/garage-sale/integration
 
 go 1.27
 

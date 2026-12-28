@@ -13,7 +13,8 @@ JSON array argument to replace the defaults. For example,
   {"kind":"cash","label":"Cash","text":"Pay at pickup"},
   {"kind":"paypal","label":"PayPal","link":"https://example.invalid/pay"},
   {"kind":"venmo","label":"Venmo","text":"Ask for the payment handle"},
-  {"kind":"zelle","label":"Zelle","text":"Use your order number as the memo"}
+  {"kind":"zelle","label":"Zelle","text":"Use your order number as the memo"},
+  {"kind":"square","label":"Square","link":"https://example.invalid/square"}
 ]
 ```
 

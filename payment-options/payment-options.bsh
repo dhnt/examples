@@ -69,6 +69,8 @@ func options(raw string) (any, error) {
 		switch o.Kind {
 		case "cash", "zelle":
 			valid = o.Link == "" && plain(o.Text)
+		case "square":
+			valid = o.Text == "" && https(o.Link)
 		case "paypal", "venmo":
 			valid = o.Text == "" && https(o.Link) || o.Link == "" && plain(o.Text)
 		}
@@ -493,9 +495,15 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 	if e != nil {
 		return r, e
 	}
+	marker := filepath.Join(dir, "refund-"+r.Payment)
+	if len(rows) == 0 && !send {
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			return r, unknown
+		}
+	}
 	if len(rows) == 0 && send {
 		d := digest([]any{"refund", s, r.Payment})
-		if e = mark(filepath.Join(dir, "refund-"+r.Payment), d); e != nil {
+		if e = mark(marker, d); e != nil {
 			return r, e
 		}
 		q.Del("limit")
@@ -505,6 +513,10 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 		q.Set("metadata[shop]", s.Shop)
 		var refund object
 		if e = a.request("refunds", q, d, &refund); e != nil {
+			var code stripeError
+			if errors.As(e, &code) && code != 408 && code != 409 && os.Remove(marker) != nil {
+				return r, unknown
+			}
 			return r, e
 		}
 		rows = append(rows, refund)

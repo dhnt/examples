@@ -23,3 +23,7 @@ phone numbers, email and payment details.
 
 Only you publish. Check the audience and preview first. If the site stalls,
 look for your post before trying again.
+
+For a whole-sale sheet for a Facebook group, use `recipes/marketplace.json sale`.
+Garage sale owners can fill both item and whole-sale sheets from their catalog.
+See the [garage sale instructions](../garage-sale/README.md).

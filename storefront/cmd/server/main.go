@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"embed"
 	"encoding/json"
@@ -8,6 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/jpeg"
+	"image/png"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -20,18 +25,23 @@ import (
 	"time"
 )
 
-//go:embed catalog.json facets.json pages.html
+//go:embed catalog.json facets.json pages.html all:photos
 var assets embed.FS
 
 type item struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Photo     string `json:"photo,omitempty"`
 	Condition string `json:"condition,omitempty"`
 	Price     int64  `json:"price_cents"`
 	Stock     int    `json:"stock"`
 }
 
 type catalog struct {
+	ShippingCents  *int64          `json:"shipping_cents,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	GarageSale     bool            `json:"garage_sale,omitempty"`
+	PaymentOptions []paymentOption `json:"payment_options,omitempty"`
 	Items          []item
 	Hours          map[string]string
 	BookingsPerDay int    `json:"bookings_per_day"`
@@ -65,6 +75,7 @@ type records struct {
 }
 
 type shop struct {
+	photos    map[string][]byte
 	pay       *paymentSettings
 	catalog   catalog
 	blueprint blueprint
@@ -89,21 +100,30 @@ func week(hours map[string]string) []openDay {
 	return days
 }
 
+func money(cents int64) string { return fmt.Sprintf("$%d.%02d", cents/100, cents%100) }
+
 var pages = template.Must(template.New("pages.html").Funcs(template.FuncMap{
-	"money": func(cents int64) string { return fmt.Sprintf("$%d.%02d", cents/100, cents%100) },
-	"week":  week,
+	"money":         money,
+	"shippingMoney": func(cents *int64) string { return money(*cents) },
+	"week":          week,
 }).ParseFS(assets, "pages.html"))
 
 func openShop(source fs.FS, data, passcode string) (*shop, error) {
 	s := &shop{file: filepath.Join(data, "storefront.json"), passcode: passcode}
-	if err := s.configurePayments(); err != nil {
-		return nil, err
-	}
 	raw, err := fs.ReadFile(source, "catalog.json")
 	if err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &s.catalog); err != nil {
+		return nil, err
+	}
+	if s.catalog.ShippingCents != nil && (*s.catalog.ShippingCents < 0 || *s.catalog.ShippingCents > 99999999) {
+		return nil, errors.New("Use a shipping charge from 0 to 99999999 cents.")
+	}
+	if err := s.configurePayments(); err != nil {
+		return nil, err
+	}
+	if err := s.loadPhotos(source); err != nil {
 		return nil, err
 	}
 	if s.blueprint, err = loadBlueprint(source); err != nil {
@@ -180,7 +200,7 @@ func (s *shop) inventory() []item {
 	items := append([]item(nil), s.catalog.Items...)
 	for i := range items {
 		for _, order := range s.records.Orders {
-			if order.Payment != nil && (order.Receipt.Status == "cancelled" || order.Receipt.Status == "expired") {
+			if order.Payment != nil && (order.Receipt.Status == "cancelled" || order.Receipt.Status == "expired" || order.Payment.Relisted) {
 				continue
 			}
 			items[i].Stock -= order.Lines[items[i].ID].Quantity
@@ -190,8 +210,82 @@ func (s *shop) inventory() []item {
 	return items
 }
 
+func (s *shop) title() string {
+	if s.catalog.Name != "" {
+		return s.catalog.Name
+	}
+	if s.catalog.GarageSale {
+		return "Garage sale"
+	}
+	return "Storefront"
+}
+
+func (s *shop) receiptTitle() string {
+	if s.catalog.GarageSale || s.catalog.Name != "" {
+		return s.title()
+	}
+	return ""
+}
+
+func (s *shop) loadPhotos(source fs.FS) error {
+	s.photos = make(map[string][]byte)
+	for i, item := range s.catalog.Items {
+		if item.Photo == "" {
+			continue
+		}
+		if item.Photo != filepath.Base(item.Photo) || strings.ContainsAny(item.Photo, "/\\") {
+			return errors.New("Use a photo filename without a folder.")
+		}
+		f, err := source.Open("photos/" + item.Photo)
+		if err != nil {
+			return err
+		}
+		data, err := cleanPhoto(f)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("Photo for %s: %w", item.Name, err)
+		}
+		name := strconv.Itoa(i) + ".png"
+		s.photos[name] = data
+		s.catalog.Items[i].Photo = "photos/" + name
+	}
+	return nil
+}
+
+func cleanPhoto(f fs.File) ([]byte, error) {
+	const maxPhoto = 32 << 20
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxPhoto {
+		return nil, errors.New("Choose a JPEG or PNG up to 32 MB.")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPhoto+1))
+	if err != nil || len(data) > maxPhoto {
+		return nil, errors.New("Could not read photo.")
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || int64(cfg.Width)*int64(cfg.Height) > 24_000_000 {
+		return nil, errors.New("Choose a JPEG or PNG up to 24 megapixels.")
+	}
+	pixels, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	var clean bytes.Buffer
+	err = png.Encode(&clean, pixels)
+	return clean.Bytes(), err
+}
+
 func (s *shop) handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /photos/{name}", func(w http.ResponseWriter, r *http.Request) {
+		data, ok := s.photos[r.PathValue("name")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(data)
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -215,11 +309,13 @@ func (s *shop) handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		render(w, "catalog", struct {
+			Title       string
 			Reservation string
+			Shipping    *int64
 			Items       []item
 			Hours       map[string]string
 			Options     []option
-		}{nonce, items, s.catalog.Hours, options})
+		}{s.title(), nonce, s.shipping(), items, s.catalog.Hours, options})
 	})
 	mux.HandleFunc("POST /order", s.placeOrder)
 	mux.HandleFunc("GET /catalog.json", s.publicCatalog)
@@ -244,7 +340,7 @@ func (s *shop) handler() http.Handler {
 	mux.HandleFunc("DELETE /api/{kind}/{id}", s.deleteAPI)
 	mux.HandleFunc("GET /llms.txt", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprintln(w, "# Storefront\n\nCatalog, opening hours and pickup orders at /. Book a visit at /book. Agents can read /catalog.json for terms, stock, hours and the reservation and booking tools.")
+		fmt.Fprintf(w, "# %s\n\nCatalog, opening hours and pickup orders at /. Book a visit at /book. Agents can read /catalog.json for terms, stock, hours and the reservation and booking tools.\n", s.title())
 	})
 	return mux
 }
@@ -306,7 +402,7 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 	// Browser orders get a receipt too, so staff can close them from /staff
 	// or with bashy storefront close.
 	receipt := &pickupReceipt{
-		Schema: "dhnt.order/v1", ID: newReservationID(), Kind: "pickup", Status: "open", Currency: "USD",
+		Shop: s.receiptTitle(), Schema: "dhnt.order/v1", ID: newReservationID(), Kind: "pickup", Status: "open", Currency: "USD",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	order := order{Name: name, Contact: contact, Lines: make(map[string]line), Receipt: receipt}
@@ -330,6 +426,10 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		quantity, err := strconv.Atoi(raw)
+		if err == nil && quantity > 0 && item.Stock == 0 {
+			http.Error(w, item.Name+" was just taken. Go back to see what is left.", http.StatusConflict)
+			return
+		}
 		if err != nil || quantity < 1 || quantity > item.Stock {
 			http.Error(w, "Check the quantity available for "+item.Name+".", http.StatusBadRequest)
 			return
@@ -342,6 +442,11 @@ func (s *shop) placeOrder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Add an item to your basket.", http.StatusBadRequest)
 		return
 	}
+	charge, ok := s.delivery(w, r, receipt)
+	if !ok {
+		return
+	}
+	order.Total += charge
 	receipt.Total = order.Total
 	if nonce != "" && !s.preparePayment(w, &order) {
 		return
@@ -456,11 +561,15 @@ func (s *shop) staff(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	caller := s.callerOf(r)
+	owner := caller.Facet == "owner"
+	manual := s.pay != nil && (s.pay.offersCash() || owner && len(s.pay.options) > 0)
+	manual = manual && s.blueprint.resolve(caller).can("orders", 'u')
 	render(w, "staff", struct {
 		records
-		Owner      bool
-		CloseToken string
-	}{s.records, s.callerOf(r).Facet == "owner", s.pickupCloseToken()})
+		Owner, Manual bool
+		CloseToken    string
+	}{s.records, owner, manual, s.pickupCloseToken()})
 }
 
 func main() {

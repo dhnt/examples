@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Storefront</title>
+<title>{{if .}}{{.}}{{else}}Storefront{{end}}</title>
 <style>
 body { color: #213028; background: #f8f8f1; font: 1rem/1.55 system-ui, sans-serif; max-width: 52rem; margin: auto; padding: 1.5rem; }
 nav { border-bottom: 1px solid #b4c0b5; padding-bottom: .75rem; }
@@ -30,9 +30,9 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <label>Name <input name="name" autocomplete="name" required></label>
 <label>Email or phone <input name="contact" required></label>
 {{end}}
-{{define "catalog"}}{{template "head"}}
+{{define "catalog"}}{{template "head" .Title}}
 <main>
-<h1>Storefront</h1>
+<h1>{{.Title}}</h1>
 {{with .Options}}<form method="get" action="./"><small>Show:</small> {{range .}}<label class="inline"><input type="checkbox" name="options" value="{{.ID}}"{{if .Chosen}} checked{{end}}> {{.Label}}</label> {{end}}<button>Apply</button></form>{{end}}
 <form method="post" action="order">
 {{with .Reservation}}<input type="hidden" name="reservation" value="{{.}}">{{end}}
@@ -40,6 +40,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{range .Items}}
 <label class="product">
 <strong>{{.Name}}</strong>
+{{with .Photo}}<img src="{{.}}" alt="" width="240" loading="lazy">{{end}}
 {{money .Price}} · {{.Stock}} in stock
 {{if .Condition}}<small>{{.Condition}}</small>{{end}}
 {{if .Stock}}<br>Quantity <input aria-label="Quantity for {{.Name}}" type="number" name="qty_{{.ID}}" min="0" max="{{.Stock}}" value="0">{{end}}
@@ -47,7 +48,11 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{end}}
 <h2>Pickup details</h2>
 {{template "contact"}}
-<button>Place pickup order</button>
+{{with .Shipping}}<label>Delivery <select name="delivery">
+<option value="pickup">Pickup</option>
+<option value="shipping">US shipping · {{shippingMoney .}}</option>
+</select></label>{{end}}
+<button>Reserve items</button>
 </form>
 {{template "hours" .Hours}}
 </main>
@@ -66,14 +71,15 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{define "confirmation"}}{{template "head"}}
 <main><h1>{{.}}</h1><a href="./">Back to the catalog</a></main>
 </html>{{end}}
-{{define "ordered"}}{{template "head"}}
+{{define "ordered"}}{{template "head" .Shop}}
 <main>
-<h1>Pickup order placed</h1>
-<p>Your order number<br><strong class="number">{{.Number}}</strong><br>Say this number when you pick up.</p>
+<h1>{{if eq .Kind "shipping"}}Shipping order reserved{{else}}Pickup order placed{{end}}</h1>
+{{with .Shop}}<p>{{.}}</p>{{end}}
+<p>Your order number<br><strong class="number">{{.Number}}</strong>{{if eq .Kind "pickup"}}<br>Say this number when you pick up.{{end}}</p>
 <table>
 <tbody>{{range .Lines}}<tr><td>{{.Quantity}} × {{.Name}}</td><td>{{money .Cost}}</td></tr>
 {{end}}</tbody>
-<tfoot><tr><th scope="row">Total</th><th>{{money .Total}}</th></tr></tfoot>
+<tfoot>{{with .ShippingCents}}<tr><th scope="row">Shipping</th><td>{{shippingMoney .}}</td></tr>{{end}}<tr><th scope="row">Total</th><th>{{money .Total}}</th></tr></tfoot>
 </table>
 {{if .Nonce}}
 <h2>Payment</h2>
@@ -86,9 +92,9 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <button name="refresh" value="1">Refresh payment options</button>
 </form>{{end}}
 {{else}}<p><strong>{{.Payment}}</strong></p>{{end}}
-<h2>Pickup place</h2>
+{{if eq .Kind "pickup"}}<h2>Pickup place</h2>
 <p>{{if .Place}}{{.Place}}{{else}}The shop will tell you where to pick up.{{end}}</p>
-{{template "hours" .Hours}}
+{{template "hours" .Hours}}{{else}}<p>Enter your shipping address on the payment page.</p>{{end}}
 <a href="./">Back to the catalog</a>
 </main>
 </html>{{end}}
@@ -105,17 +111,18 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{with .TestNotice}}<p><strong>{{.}}</strong></p>{{end}}
 {{with $pay.Reference}}<p>Payment confirmed · {{.}}</p>{{end}}
 {{with $pay.Warning}}<p role="alert">{{.}}</p>{{end}}
-{{if and $.Owner (or (eq .Status "open") (eq .Status "paid") (eq .Status "refund_pending") (eq .Status "expired"))}}
+{{if or (and $.Manual (eq .Kind "pickup") (or (eq .Status "open") (eq .Status "expired"))) (and $.Owner (or (eq .Status "open") (eq .Status "paid") (eq .Status "refund_pending") (eq .Status "refunded")))}}
 <form method="post" action="staff/orders/payment">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="token" value="{{$.CloseToken}}">
-<button name="action" value="check">Check payment</button>
-{{if eq .Status "expired"}}<button name="action" value="confirm">Record late payment</button>{{end}}
+{{if $.Owner}}<button name="action" value="check">Check payment</button>{{end}}
+{{if and $.Owner (eq .Status "refunded") (not $pay.Relisted)}}<button name="action" value="relist">Relist items</button>{{end}}
+{{if and $.Manual (eq .Kind "pickup") (eq .Status "expired")}}<button name="action" value="confirm">Record late payment</button>{{end}}
 {{if eq .Status "open"}}
-<button name="action" value="confirm">Confirm payment received</button>
-<button name="action" value="cancel">Cancel reservation</button>
+{{if and $.Manual (eq .Kind "pickup")}}<button name="action" value="confirm">Record cash{{if $.Owner}} or other manual payment{{end}}</button>{{end}}
+{{if $.Owner}}<button name="action" value="cancel">Cancel reservation</button>{{end}}
 {{end}}</form>
-{{if and (eq .Status "open") $pay.CanRelease}}
+{{if and $.Owner (eq .Status "open") $pay.CanRelease}}
 <form method="post" action="staff/orders/payment">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="token" value="{{$.CloseToken}}">

@@ -32,7 +32,7 @@ func start(t *testing.T, stripe string) (*standin.Stripe, string) {
 	t.Setenv("TEST_SHOP_DATA", dir)
 	bin := filepath.Join(dir, "server")
 	c := exec.Command("go", "build", "-o", bin, "./cmd/server")
-	c.Dir = ".."
+	c.Dir = "../../storefront"
 	if b, e := c.CombinedOutput(); e != nil {
 		t.Fatal(e, string(b))
 	}
@@ -42,7 +42,7 @@ func start(t *testing.T, stripe string) (*standin.Stripe, string) {
 	}
 	addr := l.Addr().String()
 	l.Close()
-	c = exec.Command(bin, "-data", dir, "-addr", addr, "-dir", "../spec/shop")
+	c = exec.Command(bin, "-data", dir, "-addr", addr, "-dir", "../../storefront/spec/shop")
 	c.Stderr = os.Stderr
 	if e = c.Start(); e != nil {
 		t.Fatal(e)

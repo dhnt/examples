@@ -1,16 +1,40 @@
 {
   "site": "Facebook Marketplace",
-  "official": {"status": "not checked", "source": "not checked"},
+  "official": {
+    "status": "not checked",
+    "source": "not checked"
+  },
   "places": {
     "item": {
       "name": "Item for sale",
       "page": "https://www.facebook.com/marketplace/",
-      "fields": ["title", "price", "text", "photos"],
+      "fields": [
+        "title",
+        "price",
+        "text",
+        "photos"
+      ],
       "steps": [
         "Click Create new listing, then Item for sale.",
         "Copy the title and price. Paste the text into Description. Choose the matching category and condition.",
         "Add the listed photos in order. Check the public location and audience.",
         "Click Next if shown. Review the preview before you click Publish."
+      ],
+      "source": "not checked"
+    },
+    "sale": {
+      "name": "Facebook group · garage sale",
+      "page": "https://www.facebook.com/groups/",
+      "fields": [
+        "title",
+        "text",
+        "photos"
+      ],
+      "limit": 4000,
+      "steps": [
+        "Open the local group where you want to share your sale.",
+        "Paste the title and text into a new post and attach the photos.",
+        "Review the audience and preview before posting."
       ],
       "source": "not checked"
     }

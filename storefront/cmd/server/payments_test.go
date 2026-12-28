@@ -252,3 +252,20 @@ exit 1
 		t.Fatal(err)
 	}
 }
+
+func TestCashWhileStripeCheckIsRunning(t *testing.T) {
+	s := manualShop(t)
+	h := s.handler()
+	request(h, "POST", "/order", browserOrder(), false)
+	o := s.records.Orders[0]
+	// An in-flight Stripe call has dropped the shop lock.
+	s.pay.stripe = "fixture"
+	o.Payment.Stripe = "fixture"
+	s.pay.busy[o.Receipt.ID] = true
+	form := url.Values{"token": {s.pickupCloseToken()}, "action": {"confirm"}, "id": {o.Receipt.ID}}
+	response := request(h, "POST", "/staff/orders/payment", form, true)
+	o = s.records.Orders[0]
+	if response.Code != 303 || o.Receipt.Status != "paid" || !o.Payment.Started {
+		t.Fatalf("cash must record now and leave Stripe for review: %d %s", response.Code, response.Body)
+	}
+}
