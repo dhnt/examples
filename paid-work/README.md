@@ -8,7 +8,7 @@ The owner posts a small job, the contractor delivers a pull request from their o
 - Two GitHub accounts, one for each.
 - Two computers, or two system users on one computer. Run the owner's commands and keep the sprint ledger under the **owner's own system user**. A program that runs as that user can write the ledger. Contractor agents never run as that user and have no access to its files or credentials.
 - `bashy` on both sides, signed in to dhnt.io (`bashy profile show`) and to GitHub (`bashy gh auth status`).
-- Both bashy installations need at least **the release after v1.0.0-rc.64**. `job create` and the contractor's first command check the ledger capability before anything is posted or sent.
+- Both bashy installations need at least **a release newer than v1.0.0-rc.63**. `job create` and the contractor's first command check the ledger capability before anything is posted or sent.
 - For a PayPal payment: a PayPal REST app of the owner with Payouts turned on.
 
 On each side, register the commands from a checkout of this repository:

@@ -956,7 +956,7 @@ known_bidder() { "$door" agent show "$bidder" >/dev/null 2>&1 || fail "No agent 
 require_checked_delivery_ledger() {
     capability_doc=$("$door" sprint budget capabilities --json 2>/dev/null) || capability_doc=
     has_checked_delivery := go.Get(capability_doc, "checked_delivery")
-    [ "$has_checked_delivery" = true ] || fail "Please update bashy to the release after v1.0.0-rc.64 before paid work: this ledger cannot record a checked delivery." 2
+    [ "$has_checked_delivery" = true ] || fail "Please update bashy to a release newer than v1.0.0-rc.63 before paid work: this ledger cannot record a checked delivery." 2
 }
 if [ "$role" = review ]; then
     need SPRINT "$sprint"; need STORY "$story"; shift 2 2>/dev/null || true

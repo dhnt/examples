@@ -23,7 +23,7 @@ case "$1 $2" in`, 1)
 			t.Fatal(err)
 		}
 		out, code := r.run(args...)
-		if code == 0 || !strings.Contains(out, "update bashy") || !strings.Contains(out, "release after v1.0.0-rc.64") {
+		if code == 0 || !strings.Contains(out, "update bashy") || !strings.Contains(out, "release newer than v1.0.0-rc.63") {
 			t.Fatalf("%v: %d %s", args, code, out)
 		}
 		if calls := readLog(t, r); strings.Contains(calls, "budget\tset") || strings.Contains(calls, "group\tapply") {
