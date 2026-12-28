@@ -22,8 +22,9 @@ Approval binds the exact payout. Paid-work supplies a separate contract key
 for PayPal’s `sender_batch_id`. Standalone payouts use the approval digest.
 A receipt under `$BASHY_HOME/paypal/sent` makes a rerun print the first result
 instead of sending again. `--dry-run` prints the payout and calls nothing. A
-declined approval, or a sign-in that is missing or refused, prints
-`"status":"not-sent"`: no payout request was made. `--member EMAIL` is the
+payout that stops before the send prints `"status":"not-sent"`. PayPal
+refuses a repeated batch ID for a limited time. The paid-work ledger
+reservation prevents a resend after an uncertain outcome. `--member EMAIL` is the
 contractor's own address; when it differs from `--to`, the approval says so.
 
 The money moves from the owner's PayPal account to the payee's; dhnt holds
@@ -45,6 +46,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -78,7 +80,7 @@ func Base(environment, override string) (string, error) {
 	}
 	u, _ := url.Parse(override)
 	if h := u.Hostname(); h != "127.0.0.1" && h != "::1" && h != "localhost" {
-		return "", fmt.Errorf("PAYPAL_API %q is not the address of --%s (%s); unset PAYPAL_API", override, environment, base)
+		return "", fmt.Errorf("PAYPAL_API does not match --%s (%s); unset PAYPAL_API", environment, base)
 	}
 	return override, nil
 }
@@ -91,11 +93,11 @@ func Payout(environment, to, amount, currency, note, ref, member, paymentKey str
 		return "", fmt.Errorf("--to %q: give the payee's PayPal email address", to)
 	}
 	a, err := strconv.ParseFloat(strings.TrimSpace(amount), 64)
-	if err != nil || a <= 0 {
+	if err != nil || a < 0.01 || math.IsNaN(a) || math.IsInf(a, 0) {
 		return "", fmt.Errorf("--amount %q: give a positive amount such as 300", amount)
 	}
 	cur := strings.ToUpper(strings.TrimSpace(currency))
-	if len(cur) != 3 {
+	if len(cur) != 3 || strings.Trim(cur, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
 		return "", fmt.Errorf("--currency %q: give a three-letter code such as USD", currency)
 	}
 	value := strconv.FormatFloat(a, 'f', 2, 64)
@@ -123,7 +125,7 @@ func Payout(environment, to, amount, currency, note, ref, member, paymentKey str
 	seed, _ = json.Marshal([]string{environment, plain, who})
 	sum = sha256.Sum256(seed)
 	digest := hex.EncodeToString(sum[:])
-	// PayPal refuses a batch id it has seen, whatever the approval was.
+	// PayPal refuses a repeated batch ID for a limited time.
 	batchID := plain[:30]
 	if paymentKey != "" {
 		batchID = paymentKey[:30]
@@ -201,18 +203,22 @@ func Gate(view, key, title, digest string) (string, error) {
 func endpoint(base, path string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/") + path)
 	if err != nil || u.User != nil {
-		return "", fmt.Errorf("PAYPAL_API is not a plain URL: %q", base)
+		return "", fmt.Errorf("PAYPAL_API is not a plain URL")
 	}
 	host := u.Hostname()
 	loopback := host == "127.0.0.1" || host == "::1" || host == "localhost"
 	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
-		return "", fmt.Errorf("PAYPAL_API must be https (http on loopback for a test fake), got %q", base)
+		return "", fmt.Errorf("PAYPAL_API must be https (http on loopback for a test fake)")
 	}
 	return u.String(), nil
 }
 
 func do(req *http.Request) ([]byte, error) {
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	client := &http.Client{
+		Timeout: 20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +228,7 @@ func do(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("PayPal answered HTTP %d: %.300s", resp.StatusCode, data)
+		return nil, fmt.Errorf("PayPal answered HTTP %d", resp.StatusCode)
 	}
 	return data, nil
 }
@@ -277,21 +283,47 @@ func call(base, id, secret, method, path string, body []byte) (string, error) {
 	return string(data), nil
 }
 
-// Send performs a sealed payout.
-func Send(base, id, secret, req string) (string, error) {
+// Send prepares the payout before attempting the write. Only preparation
+// failures are safe to repeat automatically.
+func Send(base, id, secret, doc string) (string, error) {
 	var r request
-	if err := json.Unmarshal([]byte(req), &r); err != nil {
+	if err := json.Unmarshal([]byte(doc), &r); err != nil {
+		return "not-sent", nil
+	}
+	target, err := endpoint(base, r.Path)
+	if err != nil {
+		return "not-sent", nil
+	}
+	req, err := http.NewRequest(r.Method, target, bytes.NewReader(r.Body))
+	if err != nil {
+		return "not-sent", nil
+	}
+	tok, err := token(base, id, secret)
+	if err != nil {
+		return "not-sent", nil
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	data, err := do(req)
+	if err != nil {
 		return "", err
 	}
-	return call(base, id, secret, r.Method, r.Path, r.Body)
+	if !json.Valid(data) {
+		return "", fmt.Errorf("PayPal answered with something other than JSON")
+	}
+	return string(data), nil
 }
 
-// SignIn proves that the credentials work, before anything is sent.
-func SignIn(base, id, secret string) (string, error) {
-	if _, err := token(base, id, secret); err != nil {
-		return "", err
+func BatchID(doc string) string {
+	var r struct {
+		Body struct {
+			Header struct {
+				ID string `json:"sender_batch_id"`
+			} `json:"sender_batch_header"`
+		} `json:"body"`
 	}
-	return "ok", nil
+	_ = json.Unmarshal([]byte(doc), &r)
+	return r.Body.Header.ID
 }
 
 // Status reads one payout batch.
@@ -304,7 +336,9 @@ func Status(base, id, secret, batch string) (string, error) {
 }
 ~~~
 
-fail() { printf 'paypal: %s\n' "$1" >&2; exit "${2:-1}"; }
+fail() {
+    if [ "${unsent:-}" = yes ]; then say not-sent; fi
+    printf 'paypal: %s\n' "$1" >&2; exit "${2:-1}"; }
 door=${PAYPAL_BASHY:-bashy}
 home=${BASHY_HOME:-$HOME/.bashy}
 usage='Usage: bashy paypal payout --sandbox|--real-money --to EMAIL --amount N [--currency USD] [--note TEXT] [--ref STORY] [--member EMAIL] [--dry-run] | status PAYOUT_BATCH_ID --sandbox|--real-money. Run bashy skill show paypal.'
@@ -327,6 +361,9 @@ case "$1" in
         exit 0 ;;
 esac
 verb=$1; shift
+environment=
+unsent=
+[ "$verb" != payout ] || unsent=yes
 dry= sandbox= real= to= amount= currency=USD note= ref= member= payment_key= pos=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -363,6 +400,7 @@ if [ "$verb" = status ]; then
     say ok ",\"verb\":\"status\",\"result\":$out"
     exit 0
 fi
+[ "$#" -eq 0 ] || fail "Unexpected payout arguments. $usage" 2
 req := go.Payout(environment, to, amount, currency, note, ref, member, payment_key)
 [ "$?" -eq 0 ] && [ -n "$req" ] || fail "The payout is not valid (see above). $usage" 2
 digest := go.Field(req, "digest")
@@ -379,6 +417,7 @@ if [ -f "$receipt" ]; then
     exit 0
 fi
 if [ -f "$home/paypal/sent/$plain.json" ]; then
+    unsent=
     fail "An earlier receipt for the same payout does not say sandbox or real money: $home/paypal/sent/$plain.json. Check the item on PayPal, then move that file away and rerun." 1
 fi
 view=$("$door" approve show "key:$key" --json 2>/dev/null) || view=
@@ -389,7 +428,7 @@ if [ -z "$view" ]; then
     view=$("$door" approve show "key:$key" --json) || fail "Could not read the approval key:$key. Run bashy approve list." 1
 fi
 state := go.Gate(view, key, rtitle, digest)
-[ "$?" -eq 0 ] || fail "The approval does not match this request. Run bashy approve show key:$key, then bashy approve forget key:$key and rerun." 1
+[ "$?" -eq 0 ] && [ -n "$state" ] || fail "The approval does not match this request. Run bashy approve show key:$key, then bashy approve forget key:$key and rerun." 1
 case "$state" in
     pending)
         say pending ",\"approval_key\":\"$key\""
@@ -397,13 +436,17 @@ case "$state" in
         exit 6 ;;
     allow) ;;
     *)
-        say not-sent ",\"reason\":\"declined\",\"approval_key\":\"$key\""
         fail "The owner declined: nothing was sent. Run bashy approve show key:$key." 1 ;;
 esac
-have_token || { say not-sent ',"reason":"no sign-in"'; no_sign_in 'Nothing was sent: no PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET.'; exit 2; }
-signed_in := go.SignIn(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET)
-[ "$signed_in" = ok ] || { say not-sent ',"reason":"sign-in refused"'; no_sign_in "Nothing was sent: PayPal did not accept the $environment sign-in (see above)."; exit 2; }
+have_token || { no_sign_in 'Nothing was sent: no PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET.'; fail "Nothing was sent." 2; }
+sender_batch := go.BatchID(req)
+unsent=
 out := go.Send(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, req)
-[ "$?" -eq 0 ] || fail "PayPal refused the request (see above); nothing is recorded as sent. Check the item on PayPal, then rerun the same command." 1
+[ "$?" -eq 0 ] && [ -n "$out" ] || fail "No usable answer came back for the payout. The payment may have been sent. Do not repeat it. Look up sender batch ID $sender_batch in the $environment PayPal account; with the PayPal payout batch ID, run bashy paypal status PAYOUT_BATCH_ID --$environment." 1
+if [ "$out" = not-sent ]; then
+    unsent=yes
+    no_sign_in "Nothing was sent: could not prepare the $environment payout or sign in."
+    fail "Nothing was sent." 2
+fi
 mkdir -p "$home/paypal/sent" && printf '%s\n' "$out" > "$receipt" || fail "Sent, but the receipt was not written to $receipt; do not rerun before checking the item on PayPal." 1
 say sent ",\"approval_key\":\"$key\",\"result\":$out"

@@ -103,9 +103,10 @@ esac
 `
 
 type fakePayPal struct {
-	mu      sync.Mutex
-	payouts []string
-	batches map[string]bool
+	mu         sync.Mutex
+	payouts    []string
+	batches    map[string]bool
+	disconnect bool
 }
 
 func (f *fakePayPal) handler(w http.ResponseWriter, r *http.Request) {
@@ -129,12 +130,19 @@ func (f *fakePayPal) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		json.Unmarshal(body, &p)
 		if p.Header.ID == "" || f.batches[p.Header.ID] {
-			// PayPal refuses a sender_batch_id it has seen.
+			// Model PayPal’s duplicate check during its retention window.
 			http.Error(w, `{"name":"USER_BUSINESS_ERROR","details":[{"issue":"DUPLICATE_SENDER_BATCH_ID"}]}`, http.StatusBadRequest)
 			return
 		}
 		f.batches[p.Header.ID] = true
 		f.payouts = append(f.payouts, string(body))
+		if f.disconnect {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		io.WriteString(w, `{"batch_header":{"payout_batch_id":"BATCH-1","batch_status":"PENDING","sender_batch_header":{"sender_batch_id":"`+p.Header.ID+`"}}}`)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/payments/payouts/BATCH-1":
@@ -274,10 +282,9 @@ func TestPayPalPayoutNeedsApprovalAndIsIdempotent(t *testing.T) {
 		t.Fatalf("rerun: %d %v payouts=%d", code, doc, r.site.count())
 	}
 
-	// Even with the local receipt gone, the same approval cannot pay twice:
-	// the batch id is the approval digest and PayPal refuses it.
+	// The stand-in still remembers the batch ID after the local receipt is gone.
 	os.RemoveAll(filepath.Join(r.home, ".bashy", "paypal", "sent"))
-	if _, stderr, code := r.run(pay...); code != 1 || !strings.Contains(stderr, "DUPLICATE_SENDER_BATCH_ID") || r.site.count() != 1 {
+	if _, stderr, code := r.run(pay...); code != 1 || !strings.Contains(stderr, "sender batch ID") || r.site.count() != 1 {
 		t.Fatalf("replay without receipt: %d %s payouts=%d", code, stderr, r.site.count())
 	}
 
@@ -309,7 +316,7 @@ func TestSandboxAndRealMoneyAreSeparate(t *testing.T) {
 	r := newRig(t)
 	pay := []string{"payout", "--to", "pat@example.test", "--amount", "10", "--ref", "story 1", "--payment-key", strings.Repeat("a", 64)}
 	for _, args := range [][]string{pay, append(pay[:len(pay):len(pay)], "--sandbox", "--real-money"), {"status", "BATCH-1"}} {
-		if doc, stderr, code := r.run(args...); code != 2 || doc != nil || !strings.Contains(stderr, "--sandbox") || !strings.Contains(stderr, "--real-money") {
+		if doc, stderr, code := r.run(args...); code != 2 || (args[0] == "payout" && doc["status"] != "not-sent") || !strings.Contains(stderr, "--sandbox") || !strings.Contains(stderr, "--real-money") {
 			t.Fatalf("no clear choice %v: %d %v %s", args, code, doc, stderr)
 		}
 	}
@@ -343,7 +350,7 @@ func TestAddressMatchesChoice(t *testing.T) {
 	r := newRig(t)
 	for flag, api := range map[string]string{"--sandbox": "https://api-m.paypal.com", "--real-money": "https://api-m.sandbox.paypal.com"} {
 		r.api = api
-		if doc, stderr, code := r.run("payout", "--to", "pat@example.test", "--amount", "10", flag); code != 2 || doc != nil || !strings.Contains(stderr, "PAYPAL_API") || r.approveCalls() != "" {
+		if doc, stderr, code := r.run("payout", "--to", "pat@example.test", "--amount", "10", flag); code != 2 || doc["status"] != "not-sent" || !strings.Contains(stderr, "PAYPAL_API") || r.approveCalls() != "" {
 			t.Fatalf("%s with %s: %d %v %s", flag, api, code, doc, stderr)
 		}
 	}
@@ -396,5 +403,41 @@ func TestReceiptWithoutChoiceStops(t *testing.T) {
 	}
 	if doc, stderr, code := r.run("payout", "--real-money", "--to", "pat@example.test", "--amount", "10"); code != 1 || doc != nil || !strings.Contains(stderr, "earlier receipt") || r.approveCalls() != "" {
 		t.Fatalf("%d %v %s", code, doc, stderr)
+	}
+}
+
+func TestInvalidPayoutIsNotSent(t *testing.T) {
+	r := newRig(t)
+	for _, args := range [][]string{
+		{"--to", "nonsense", "--amount", "10"},
+		{"--to", "payee@example.test", "--amount", "NaN"},
+		{"--to", "payee@example.test", "--amount", "10", "--currency", "123"},
+		{"--to", "payee@example.test", "--amount", "10", "--unknown"},
+	} {
+		doc, stderr, code := r.run(append([]string{"payout", "--sandbox"}, args...)...)
+		if code == 0 || doc["status"] != "not-sent" || r.approveCalls() != "" || r.site.count() != 0 {
+			t.Fatalf("%v: %d %v %s", args, code, doc, stderr)
+		}
+	}
+}
+
+func TestLostPayoutReplyGivesLookupAndForbidsRetry(t *testing.T) {
+	r := newRig(t)
+	r.site.mu.Lock()
+	r.site.disconnect = true
+	r.site.mu.Unlock()
+	pay := []string{"payout", "--sandbox", "--to", "payee@example.test", "--amount", "10"}
+	doc, _, _ := r.run(pay...)
+	key, _ := doc["approval_key"].(string)
+	r.decide(key, "allow", "yes")
+	doc, stderr, code := r.run(pay...)
+	if code == 0 || doc["status"] == "not-sent" || r.site.count() != 1 ||
+		strings.Contains(stderr, "PayPal refused") {
+		t.Fatalf("lost reply: %d %v %s", code, doc, stderr)
+	}
+	for _, want := range []string{"No usable answer", "payment may have been sent", "Do not repeat", "sender batch ID", "status PAYOUT_BATCH_ID --sandbox"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("lost reply missing %q: %s", want, stderr)
+		}
 	}
 }

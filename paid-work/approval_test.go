@@ -15,7 +15,7 @@ set -u
 echo "$*" >> "$FAKE_STATE.audit"
 ledger="$FAKE_STATE.ledger"
 prstate="$FAKE_STATE.pr"
-head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+head=$(cat "$FAKE_STATE.head" 2>/dev/null || printf aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
 merge=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 case "$1 $2" in
 "sprint budget")
@@ -29,12 +29,36 @@ case "$1 $2" in
   fi
   status=submitted; [ "$stage" = accepted ] && status=done
   protected='[]'; [ "$FAKE_SCENARIO" != protectedpath ] || protected='["spec.md"]'
-  printf '{%s"contract":true,"owner":"owner-agent","onboarding":{"repository":"fixture/project","repository_id":10,"github":"worker","github_id":20,"checks":"unit@99","protected":%s,"customer":"owner-profile","account":"worker-profile"},"bid":{"venue":"manual"},"stories":[{"story":"story123456","assignee":"worker-agent","status":"%s","price_cents":10000}]}\n' "$delivery" "$protected" "$status" ;;
+  printf '{%s"currency":"USD","contract":true,"owner":"owner-agent","onboarding":{"repository":"fixture/project","repository_id":10,"github":"worker","github_id":20,"checks":"unit@99","protected":%s,"customer":"owner-profile","account":"worker-profile"},"bid":{"venue":"manual"},"stories":[{"story":"story123456","assignee":"worker-agent","status":"%s","price_cents":10000}]}\n' "$delivery" "$protected" "$status" ;;
  delivery)
   case "$4" in observe|checks|intent|merged|outside|accepted|abandon|rebind|preflight) printf '%s\n' "$4" > "$ledger"; [ "$4" = checks ] && printf 'checked\n' > "$ledger"; [ "$4" = observe ] && printf 'observed\n' > "$ledger"; printf '{}\n' ;; *) exit 42 ;; esac ;;
  paid) printf '{}\n' ;;
  *) exit 42 ;;
  esac ;;
+"approve request")
+ shift 2
+ refs=
+ while [ "$#" -gt 0 ]; do
+  case "$1" in
+   --title) title=$2; shift 2 ;;
+   --key) key=$2; shift 2 ;;
+   --ref) refs="$refs$2
+"; shift 2 ;;
+   *) shift ;;
+  esac
+ done
+ /usr/bin/python3 -c 'import json,sys; key,title,refs=sys.argv[1:]; title=" ".join(title.split())[:512]; print(json.dumps(dict(key=key,title=title,refs=refs.splitlines(),kind="decision",risk=["money"])))' "$key" "$title" "$refs" > "$FAKE_STATE.$key" ;;
+"approve show")
+ key=${3#key:}
+ [ -f "$FAKE_STATE.$key" ] || exit 1
+ case "$FAKE_SCENARIO" in
+   approval-pending)
+     state=pending; via=human
+     [ "$key" != "$(cat "$FAKE_STATE.human-key" 2>/dev/null || true)" ] || state=allow ;;
+   approval-agent) state=allow; via=delegate ;;
+   *) state=allow; via=human ;;
+ esac
+ printf '{"source":"needs","state":"%s","decision":{"by":"owner","via":"%s","option_id":"yes"},"need":%s}\n' "$state" "$via" "$(cat "$FAKE_STATE.$key")" ;;
 "sprint accept") printf 'accepted\n' > "$ledger"; printf 'accepted\n' ;;
 "profile show") case "$3" in --json) printf '{"profile":{"id":"owner-profile"}}\n' ;; *) printf '{"profile":{"id":"worker-profile"}}\n' ;; esac ;;
 "member ls") printf '{"members":[{"email":"worker@example.test","circle":"work-apps","status":"active"}]}\n' ;;
@@ -51,7 +75,7 @@ case "$1 $2" in
  [ "$FAKE_SCENARIO" != githubdown ] || exit 71
  case "$3" in
  user) if [ "$FAKE_SCENARIO" = contractor ]; then printf '{"id":20}\n'; else printf '{"id":30}\n'; fi ;;
- users/worker) printf '{"id":20}\n' ;;
+ users/worker|user/20) printf '{"id":20,"login":"worker"}\n' ;;
  repos/fixture/project) printf '{"id":10,"default_branch":"main","private":false}\n' ;;
  repos/fixture/project/collaborators/worker/permission) printf '{"permission":"read","role_name":"read"}\n' ;;
  repos/worker/project) if [ "$FAKE_SCENARIO" = wrongfork ]; then printf '{"id":11,"fork":true,"parent":{"id":12},"owner":{"id":20}}\n'; else printf '{"id":11,"fork":true,"parent":{"id":10},"owner":{"id":20}}\n'; fi ;;
@@ -73,7 +97,12 @@ case "$1 $2" in
   [ "$FAKE_SCENARIO" != failed ] || conclusion=failure
   [ "$FAKE_SCENARIO" != nochecks ] || total=0
   if [ "$total" -eq 0 ]; then printf '{"total_count":0,"check_runs":[]}\n'; else printf '{"total_count":1,"check_runs":[{"name":"unit","head_sha":"%s","status":"%s","conclusion":"%s","app":{"id":%s}}]}\n' "$sha" "$status" "$conclusion" "$app"; fi ;;
- repos/fixture/project/compare/dddddddddddddddddddddddddddddddddddddddd...$head) if [ "$FAKE_SCENARIO" = protected ]; then printf '{"files":[{"filename":".github/workflows/test.yml"}]}\n'; elif [ "$FAKE_SCENARIO" = protectedpath ]; then printf '{"files":[{"filename":"spec.md"}]}\n'; else printf '{"files":[{"filename":"src/main.go"}]}\n'; fi ;;
+ repos/fixture/project/compare/dddddddddddddddddddddddddddddddddddddddd...$head) if [ "$FAKE_SCENARIO" = protected ]; then printf '{"files":[{"filename":".github/workflows/test.yml"}]}\n'; elif [ "$FAKE_SCENARIO" = protectedpath ]; then printf '{"files":[{"filename":"spec.md"}]}\n'; else printf '{"merge_base_commit":{"sha":"dddddddddddddddddddddddddddddddddddddddd"},"files":[{"filename":"src/main.go","status":"modified"}]}\n'; fi ;;
+ repos/fixture/project/git/commits/$head|repos/fixture/project/git/commits/dddddddddddddddddddddddddddddddddddddddd)
+  sha=${3##*/}; printf '{"sha":"%s","tree":{"sha":"%s"}}\n' "$sha" "$sha" ;;
+ repos/fixture/project/git/trees/$head?recursive=1|repos/fixture/project/git/trees/dddddddddddddddddddddddddddddddddddddddd?recursive=1)
+  sha=${3##*/}; sha=${sha%%\?*}
+  printf '{"sha":"%s","truncated":false,"tree":[{"path":"src/main.go","mode":"100644","type":"blob"}]}\n' "$sha" ;;
  repos/fixture/project/git/commits/$merge) parent=$head; [ "$FAKE_SCENARIO" != wrongparent ] || parent=cccccccccccccccccccccccccccccccccccccccc; printf '{"sha":"%s","parents":[{"sha":"dddddddddddddddddddddddddddddddddddddddd"},{"sha":"%s"}]}\n' "$merge" "$parent" ;;
  *) exit 72 ;;
  esac ;;
@@ -199,5 +228,35 @@ func TestApprovalDoesNotPretendReceiptInDryRun(t *testing.T) {
 	}
 	if _, err := os.Stat(r.state + ".ledger"); !os.IsNotExist(err) {
 		t.Fatalf("dry run wrote ledger: %v", err)
+	}
+}
+
+func TestNewCheckedCommitNeedsItsOwnApproval(t *testing.T) {
+	r := approvalRig(t)
+	r.scenario = "approval-pending"
+	if out, code := check(t, r); code != 0 {
+		t.Fatal(out)
+	}
+	out, code := approve(t, r)
+	_, key, ok := strings.Cut(out, "(key:")
+	if code != 6 || !ok {
+		t.Fatalf("expected first approval: %d %s", code, out)
+	}
+	key, _, _ = strings.Cut(key, ")")
+	next := strings.Repeat("c", 40)
+	for suffix, value := range map[string]string{".human-key": key, ".head": next} {
+		if err := os.WriteFile(r.state+suffix, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, code := check(t, r); code != 0 {
+		t.Fatal(out)
+	}
+	out, code = r.run("job", "approve", "1", "story123456", "--reviewed", next)
+	if code != 6 || strings.Contains(out, key) || !strings.Contains(out, "(key:paid-work-") {
+		t.Fatalf("expected new approval: %d %s", code, out)
+	}
+	if _, err := os.Stat(r.state + ".pr"); !os.IsNotExist(err) {
+		t.Fatal("merged a new commit using approval for the previous commit")
 	}
 }

@@ -100,7 +100,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	r := &rig{t: t, bin: bin, home: home, door: filepath.Join(home, "door"), log: filepath.Join(home, "calls")}
+	r := &rig{t: t, bin: bin, home: home, budget: `{"currency":"USD"}`, door: filepath.Join(home, "door"), log: filepath.Join(home, "calls")}
 	if err := os.WriteFile(r.door, []byte(fakeDoor), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestPaidWorkPaysByVenue(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)
-			r.budget = fmt.Sprintf(`{"schema":"bashy-sprint-budget-v1","bid":{"venue":%q},"stories":[{"story":"abcdef123456","assignee":"Pat Lee","status":%q,"price_cents":%d}]}`, tt.venue, tt.storyStatus, tt.cents)
+			r.budget = fmt.Sprintf(`{"currency":"USD","schema":"bashy-sprint-budget-v1","bid":{"venue":%q},"stories":[{"story":"abcdef123456","assignee":"Pat Lee","status":%q,"price_cents":%d}]}`, tt.venue, tt.storyStatus, tt.cents)
 			if tt.pending {
 				r.pending = "1"
 			}
@@ -235,13 +235,13 @@ func TestPaidWorkJobComposesVerbs(t *testing.T) {
 			if code == 0 {
 				t.Fatalf("non-applicant accepted: %s", out)
 			}
-			r.checkCalls(showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json")
+			r.checkCalls("sprint\tbudget\tshow\t926\t--json", showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json")
 			continue
 		}
 		if code != 0 {
 			t.Fatalf("directory award exited %d: %s", code, out)
 		}
-		r.checkCalls(showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json", record,
+		r.checkCalls("sprint\tbudget\tshow\t926\t--json", showAgent, record+"\t--dry-run", "group\tcandidates\twork-team\t--json", record,
 			"member\tinvite\tpat@example.test\t--circle\tbike-contractors")
 	}
 }
@@ -270,16 +270,16 @@ func TestPaidWorkFreelancerAward(t *testing.T) {
 	}
 	const showAgent = "agent\tshow\tPat Lee"
 	const record = "sprint\tbudget\tbid\t926\t--by\tPat Lee\t--amount\t600\t--venue\tfreelancer\t--ref\t7"
-	r.checkCalls(showAgent, strings.Replace(record, "600", "900", 1)+"\t--dry-run")
+	r.checkCalls("sprint\tbudget\tshow\t926\t--json", "sprint\tbudget\tshow\t926\t--json", showAgent, strings.Replace(record, "600", "900", 1)+"\t--dry-run")
 	if out, code := r.run(append(award, "600")...); code != 0 {
 		t.Fatalf("award: %d %s", code, out)
 	}
-	r.checkCalls(showAgent, record+"\t--dry-run", "freelancer\taward\t7\t--project\t101\t--bidder-id\t55\t--bidder\tPat Lee\t--amount\t600\t--workflow-compatible", record)
+	r.checkCalls("sprint\tbudget\tshow\t926\t--json", showAgent, record+"\t--dry-run", "freelancer\taward\t7\t--project\t101\t--bidder-id\t55\t--bidder\tPat Lee\t--amount\t600\t--workflow-compatible", record)
 }
 
 func TestPaidWorkSelfOnly(t *testing.T) {
 	r := newRig(t)
-	r.budget = `{"contract":false,"owner":"pat"}`
+	r.budget = `{"currency":"USD","contract":false,"owner":"pat"}`
 	if out, code := r.run("job", "create", "926", "--min", "400", "--max", "800", "--app", "bikes", "--team", "crew", "--summary", "Fix imports", "--self-work"); code != 0 {
 		t.Fatalf("create: %d %s", code, out)
 	}
@@ -294,5 +294,5 @@ func TestPaidWorkSelfOnly(t *testing.T) {
 	if _, code := r.run("job", "award", "926", "--email", "pat@example.test", "--bidder", "someone-else", "--amount", "600"); code == 0 {
 		t.Fatal("self-work awarded to a different agent")
 	}
-	r.checkCalls("sprint\tbudget\tbid\t926\t--by\tsomeone-else\t--amount\t600\t--venue\tdirectory\t--ref\taward-c8bcedcddedd\t--dry-run", "sprint\tbudget\tshow\t926\t--json")
+	r.checkCalls("sprint\tbudget\tshow\t926\t--json", "sprint\tbudget\tbid\t926\t--by\tsomeone-else\t--amount\t600\t--venue\tdirectory\t--ref\taward-c8bcedcddedd\t--dry-run", "sprint\tbudget\tshow\t926\t--json")
 }

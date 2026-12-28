@@ -69,7 +69,7 @@ func TestRound3Escape(t *testing.T) {
 	r := approvalRig(t)
 	patch(t, r, filesLine, filesLine+` printf '%s\n' '{"files":[{"filename":"src/Makefile","previous_filename":"x\u001b\r\ny"},{"filename":"conftest.py"},{"filename":"action.yml"},{"filename":"a/action.yaml"},{"filename":"x/setup.py"},{"filename":"package.json"},{"filename":"build.rs"},{"filename":"a.bsh"},{"filename":"Dockerfile"}]}'; exit 0 ;; never)`)
 	o, c := check(t, r)
-	if c != 0 || strings.ContainsAny(o, "\x1b\r") || !strings.Contains(o, `\r\ny`) || strings.Count(o, "[workflow/") != 9 || !strings.Contains(o, "read the commit on GitHub") {
+	if c != 0 || strings.ContainsAny(o, "\x1b\r") || !strings.Contains(o, `\r\ny`) || strings.Count(o, "[confirm file") != 9 || !strings.Contains(o, "read the commit on GitHub") {
 		t.Fatalf("%q", o)
 	}
 }
@@ -98,7 +98,7 @@ func TestRound3Abandon(t *testing.T) {
 
 func TestAmbiguousPaymentPrefix(t *testing.T) {
 	r := newRig(t)
-	r.budget = `{"bid":{"venue":"directory"},"stories":[{"story":"abcdef1","status":"done","price_cents":100},{"story":"abcdef2","status":"done","price_cents":100}]}`
+	r.budget = `{"currency":"USD","bid":{"venue":"directory"},"stories":[{"story":"abcdef1","status":"done","price_cents":100},{"story":"abcdef2","status":"done","price_cents":100}]}`
 	if out, c := r.run("job", "pay", "926", "abcdef", "--email", "worker@example.test"); c == 0 || !strings.Contains(out, "ambiguous") {
 		t.Fatal(out)
 	}

@@ -77,9 +77,11 @@ On each side, register the commands from a checkout of this repository:
 ## Owner: fix the terms
 
     bashy profile show EMAIL --json
-    bashy paid-work job onboard SPRINT --account PROFILE_ID --deadline 2027-01-10T00:00:00Z --repository OWNER/REPO --github LOGIN --checks test@15368 --consent
+    bashy paid-work job onboard SPRINT --account PROFILE_ID --deadline DEADLINE_UTC --repository OWNER/REPO --github LOGIN --checks test@15368 --consent
 
 `--consent` states that the contractor agreed to these terms. They record the numeric GitHub IDs of the repository and of the contractor. No repository access is granted.
+
+Use a future UTC timestamp in RFC 3339 format for `DEADLINE_UTC`.
 
 ## Contractor: deliver
 
@@ -105,18 +107,22 @@ Send the pull request number to the owner. That is the whole delivery. `work cla
 
        bashy paid-work job approve SPRINT STORY --reviewed SHA
 
-   Files that change a workflow, a script, the build, a package or a test are marked. When there are such files, the approval must name each one with `--confirm-file NAME`. The approval merges the pull request and accepts the story. The merge endpoint has no condition on the base branch, so the tool checks the branch again after merging and stops acceptance and payment if it changed.
+   `job check` lists every changed file. Only ordinary Go source below `src/` and the plain `hello.txt` used in the walkthrough can go unmarked, where tools do not run them or read them by name. Tests, configuration for any tool, lock files, links, submodules, mode changes, files under dot folders, `ci/`, `bin/`, `vendor/`, and the task text always need `--confirm-file NAME`. Uncertain files are marked. The comparison names the changed paths, and the Git trees at the exact commits provide the file types and modes.
+
+3. After reading the files, the person adds one `--confirm-file NAME` per marked name, passing each name as a single shell argument, and runs the printed command. Open the request with `bashy approve show key:KEY` to see the contractor, PR, exact commit, amount that becomes due, and marked-file references. A person answers yes, then reruns the same command. Every new head needs its own check and approval. The command checks the branch again after merging and stops acceptance and payment if it changed.
+
+   The approvals board distinguishes agent answers from human answers. Programs with the owner's operating-system access can edit local approvals and ledger data, set the conductor identity used by local commands, run lower-level commands, and use the owner's GitHub or PayPal credentials. Keep those programs and credentials within your trust boundary.
 
 ## Owner: pay
 
-Choose the environment every time. `--sandbox` uses PayPal's test site with test accounts. No real money moves and the story stays unpaid. `--real-money` pays from your live account and records the story as paid.
+Awards and payments use USD. Choose the PayPal environment every time. `--sandbox` uses PayPal's test site with test accounts. No real money moves and the story stays unpaid. `--real-money` pays from your live account and records the story as paid.
 
     bashy ask --name "sandbox client ID" --stdout | bashy secret set paypal/sandbox-client-id
     bashy ask --name "sandbox secret" --stdout | bashy secret set paypal/sandbox-secret
     bashy secret exec paypal/sandbox-client-id=PAYPAL_CLIENT_ID paypal/sandbox-secret=PAYPAL_CLIENT_SECRET -- \
       bashy paid-work job pay SPRINT STORY --email EMAIL --sandbox
 
-The first run raises an approval that shows the environment, the amount and the address. Read it with `bashy approve list` and `bashy approve show ID`, allow it with `bashy approve allow ID --option yes`, then run the same command again. The live credentials are `paypal/client-id` and `paypal/secret`.
+The first run raises an approval that shows `SANDBOX` or `REAL MONEY`, the amount and the address. Read it with `bashy approve list` and `bashy approve show ID`, allow it with `bashy approve allow ID --option yes`, then run the same command again. The live credentials are `paypal/client-id` and `paypal/secret`.
 
 - `--dry-run` prints the payout and sends nothing.
 - `--paypal-email ADDRESS` pays to another PayPal address of the contractor. The approval then names both addresses.
@@ -142,8 +148,8 @@ For a first run use one branch, one story and a small amount.
 
 ## Owner recovery
 
-If you merged the checked commit in the browser, sign in with the same GitHub account and run `job approve SPRINT STORY --reviewed SHA` with the same `--confirm-file` names that `job check` printed. The ledger records the GitHub merger ID and time after fresh verification. For a different merged head, inspect the diff and revert any unreviewed change before requesting a replacement PR.
+If you merged the checked commit in the browser, sign in with the same GitHub account and run `job approve SPRINT STORY --reviewed SHA` with the marked names from `job check` supplied as `--confirm-file NAME` and answer yes on the approvals board. The ledger records the GitHub merger ID and time after fresh verification. For a different merged head, inspect the diff and revert any unreviewed change before requesting a replacement PR.
 
 For a pending intent, use `job abandon SPRINT STORY --reason TEXT` only after the PR is closed without merge or merged into a different branch. Then use `job rebind SPRINT STORY --pr N --reason TEXT` and check the new PR. Abandonment cannot approve or pay the story.
 
-Retry a pending payment approval after the owner allows it. `Nothing was sent` means that no payout request was made: correct the sign-in or the approval and run the same command again. For an unknown outcome, check the service before doing anything else. If the service confirms a payout, use the full story ID and its receipt with `sprint budget paid SPRINT STORY --venue paypal --ref RECEIPT`. If the service confirms that nothing was sent, the owner removes that one payment's folder under `$BASHY_HOME/paid-work/payments` and runs `job pay` again; never remove it on a guess. Keep the owner's payment reservations under `$BASHY_HOME/paid-work/payments` with the ledger.
+Retry a pending payment approval after the owner allows it. `Nothing was sent` means that no payout request was made: correct the sign-in or the approval and run the same command again. For an unknown outcome, check the service before doing anything else. If the service confirms a payout, use the full story ID and its receipt with `sprint budget paid SPRINT STORY --venue paypal --ref RECEIPT`. If the service confirms that nothing was sent, the owner removes that one payment's folder under `$BASHY_HOME/paid-work/payments` and runs `job pay` again; never remove it on a guess. PayPal refuses repeated batch IDs for a limited time. Keep the owner's payment reservations under `$BASHY_HOME/paid-work/payments` with the ledger.

@@ -48,7 +48,7 @@ case "$*" in
         test -f "$HOME/onboarded" && touch "$HOME/scope" ;;
     "sprint budget show 926 --json")
         if [ -f "$HOME/scope" ]; then
-            echo '{"contract":true,"stories":[{"story":"story123"}],"onboarding":{"by":"pat","account":"dev-id","app":"bikes","customer":"customer-id","repository":"team/bikes","github":"pat-dev"}}'
+            echo '{"currency":"USD","contract":true,"stories":[{"story":"story123","status":"submitted","price_cents":60000,"assignee":"pat"}],"onboarding":{"by":"pat","account":"dev-id","app":"bikes","customer":"customer-id","repository":"team/bikes","github":"pat-dev"}}'
         else
             echo '{"contract":true}'
         fi ;;

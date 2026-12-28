@@ -26,7 +26,7 @@ func TestRenamedRiskyOldPathShown(t *testing.T) {
 	r := approvalRig(t)
 	patch(t, r, filesLine, filesLine+` printf '{"files":[{"filename":"docs/readme.md","previous_filename":".github/workflows/test.yml"}]}\n'; exit 0 ;; never)`)
 	out, code := check(t, r)
-	if code != 0 || !strings.Contains(out, "renamed from \".github/workflows/test.yml") || !strings.Contains(out, "[workflow/script/build/package/test]") {
+	if code != 0 || !strings.Contains(out, "renamed from \".github/workflows/test.yml") || !strings.Contains(out, "[confirm file]") {
 		t.Fatalf("rename hidden: %d %s", code, out)
 	}
 }

@@ -56,11 +56,17 @@ the fork, open a pull request and send its number to the owner.
     bashy gh pr create --repo OWNER/REPO --head LOGIN:BRANCH
 
 The owner runs `job check --pr N`. When the author, fork, branch and checks are
-right, the ledger records that commit as the bidder's delivery; a new commit
-needs a new check. The owner reads every changed file and runs `job approve
---reviewed SHA` for that exact commit. Files that change a workflow, script,
-build, package or test are marked, and the approval must name each of them
-with `--confirm-file`; `job check` prints the complete command. The public
+right, the ledger records that commit as the bidder's delivery. `job check`
+lists every changed file. Only ordinary Go source below `src/` and the plain
+`hello.txt` used in the walkthrough can go unmarked, where tools do not run
+them or read them by name. Tests, configuration for any tool, lock files, links, submodules,
+mode changes, files under dot folders, `ci/`, `bin/`, `vendor/`, and the task
+text always need `--confirm-file NAME`. Uncertain files are marked. The
+comparison names the changed paths, and the Git trees at the exact commits
+provide the file types and modes. The person reads all files and adds each
+marked name to the printed `job approve --reviewed SHA` command. A person
+answers yes on the approvals board before the command merges and accepts.
+A new commit needs a new check and a new approval. The public
 repository needs required checks, a protected default branch, merge commits
 and owner-only merge permission.
 
@@ -102,6 +108,8 @@ import (
  "crypto/sha256"
  "encoding/hex"
  "path"
+ "net/mail"
+ "slices"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -252,37 +260,31 @@ func Comparison(base, head string) string {
 	return base + "..." + head
 }
 
-// marked reports a path that can change how the project is built or checked.
-func marked(name string) bool {
+// plainContent is the short allowlist for ordinary source and text paths.
+// Everything else requires the owner's explicit file confirmation.
+func plainContent(name string) bool {
+	if strconv.QuoteToASCII(name) != "\""+name+"\"" {
+		return false
+	}
 	lower := strings.ToLower(name)
-	switch path.Base(lower) {
-	case "makefile", "conftest.py", "action.yml", "action.yaml", "setup.py", "package.json", "build.rs", "dockerfile":
+	parts := strings.Split(lower, "/")
+	for _, part := range parts {
+		if part == "" || strings.HasPrefix(part, ".") {
+			return false
+		}
+		switch part {
+		case "ci", "bin", "vendor", "scripts", "tools", "config", "configs", "build", "testdata":
+			return false
+		}
+		if strings.Contains(part, "test") || strings.Contains(part, "config") ||
+			strings.Contains(part, "lock") || strings.Contains(part, "workflow") {
+			return false
+		}
+	}
+	if lower == "hello.txt" {
 		return true
 	}
-	return strings.HasPrefix(lower, ".github/") ||
-		strings.HasPrefix(lower, ".circleci/") ||
-		strings.Contains(lower, "workflow") ||
-		strings.Contains(lower, "/scripts/") ||
-		strings.HasPrefix(lower, "scripts/") ||
-		strings.Contains(lower, "/test") ||
-		strings.HasPrefix(lower, "test") ||
-		strings.Contains(lower, "_test.") ||
-		strings.Contains(lower, "/build") ||
-		strings.HasPrefix(lower, "build") ||
-		strings.Contains(lower, "package") ||
-		strings.HasPrefix(lower, "makefile") ||
-		strings.HasSuffix(lower, ".sh") ||
-		strings.HasSuffix(lower, ".bsh") ||
-		strings.HasSuffix(lower, "dockerfile") ||
-		strings.HasSuffix(lower, "go.mod") ||
-		strings.HasSuffix(lower, "go.sum") ||
-		strings.HasSuffix(lower, "cargo.toml") ||
-		strings.HasSuffix(lower, "pyproject.toml") ||
-		strings.HasSuffix(lower, "requirements.txt") ||
-		strings.HasSuffix(lower, "pom.xml") ||
-		strings.HasSuffix(lower, "build.gradle") ||
-		strings.HasSuffix(lower, "cmakelists.txt") ||
-		strings.HasSuffix(lower, ".bzl")
+	return strings.HasPrefix(lower, "src/") && path.Ext(lower) == ".go"
 }
 
 type changedFile struct {
@@ -290,50 +292,200 @@ type changedFile struct {
 	Previous string `json:"previous_filename"`
 }
 
-func changedFiles(doc string) []changedFile {
-	var comparison struct{ Files json.RawMessage }
-	var files []changedFile
-	if json.Unmarshal([]byte(doc), &comparison) != nil || json.Unmarshal(comparison.Files, &files) != nil || len(files) > 100 {
+type treeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+}
+
+func treeFiles(doc, sha string) map[string]treeEntry {
+	var tree struct {
+		SHA string
+		Truncated *bool
+		Tree []treeEntry
+	}
+	if json.Unmarshal([]byte(doc), &tree) != nil || tree.SHA != sha ||
+		tree.Truncated == nil || *tree.Truncated || tree.Tree == nil {
 		return nil
 	}
-	for _, f := range files {
-		if f.Filename == "" {
+	entries := map[string]treeEntry{}
+	for _, entry := range tree.Tree {
+		if entry.Path == "" || entries[entry.Path].Path != "" {
 			return nil
 		}
+		entries[entry.Path] = entry
 	}
-	return files
+	return entries
 }
 
-// MarkedNames lists each marked path once, on its own line. A path with
-// unusual characters has its escaped form, so a line names one path only.
-func MarkedNames(doc string) string {
-	names, seen := []string{}, map[string]bool{}
-	for _, f := range changedFiles(doc) {
-		if !marked(f.Filename) && !marked(f.Previous) {
-			continue
-		}
-		for _, name := range []string{f.Filename, f.Previous} {
-			if q := strconv.QuoteToASCII(name); q != "\""+name+"\"" {
-				name = q
-			}
-			if name != "" && !seen[name] {
-				seen[name] = true
-				names = append(names, name)
-			}
-		}
+func SHA(id string) string {
+	if _, err := hex.DecodeString(id); err != nil || len(id) != 40 {
+		return ""
 	}
-	return strings.Join(names, "\n")
+	return id
 }
 
-// ConfirmFlags prints the flags that name every marked path.
-func ConfirmFlags(names string) string {
-	out := []string{}
-	for _, name := range strings.Split(names, "\n") {
-		if name != "" {
-			out = append(out, "--confirm-file '"+strings.ReplaceAll(name, "'", "'\\''")+"'")
+func CommitTree(doc, sha string) string {
+	if Get(doc, "sha") != sha {
+		return ""
+	}
+	return SHA(Get(doc, "tree.sha"))
+}
+
+func ordinary(entry treeEntry) bool {
+	return entry.Type == "blob" && entry.Mode == "100644"
+}
+
+func ordinaryChange(f changedFile, before, after map[string]treeEntry, protected map[string]bool) bool {
+	if before == nil || after == nil || !plainContent(f.Filename) || protected[f.Filename] {
+		return false
+	}
+	old, new := before[f.Filename], after[f.Filename]
+	if f.Previous != "" {
+		return plainContent(f.Previous) && !protected[f.Previous] &&
+			ordinary(before[f.Previous]) && after[f.Previous].Path == "" &&
+			old.Path == "" && ordinary(new)
+	}
+	return (ordinary(old) && (ordinary(new) || new.Path == "")) ||
+		(old.Path == "" && ordinary(new))
+}
+
+type review struct {
+	List string `json:"list"`
+	Marked string `json:"marked"`
+}
+
+func Review(doc, baseTree, baseTreeSHA, headTree, headTreeSHA, budget string) string {
+	var comparison struct{ Files []changedFile }
+	var terms struct {
+		Onboarding struct {
+			Spec string
+			Protected []string
 		}
 	}
-	return strings.Join(out, " ")
+	if json.Unmarshal([]byte(doc), &comparison) != nil || len(comparison.Files) == 0 ||
+		len(comparison.Files) > 100 || json.Unmarshal([]byte(budget), &terms) != nil {
+		return ""
+	}
+	protected := map[string]bool{terms.Onboarding.Spec: true}
+	for _, name := range terms.Onboarding.Protected {
+		protected[name] = true
+	}
+	before, after := treeFiles(baseTree, baseTreeSHA), treeFiles(headTree, headTreeSHA)
+	lines, names := []string{}, []string{}
+	seen := map[string]bool{}
+	for _, f := range comparison.Files {
+		if f.Filename == "" {
+			return ""
+		}
+		line := strconv.QuoteToASCII(f.Filename)
+		if f.Previous != "" {
+			line += " (renamed from " + strconv.QuoteToASCII(f.Previous) + ")"
+		}
+		if !ordinaryChange(f, before, after, protected) {
+			line += " [confirm file]"
+			for _, name := range []string{f.Filename, f.Previous} {
+				if q := strconv.QuoteToASCII(name); q != "\""+name+"\"" {
+					name = q
+				}
+				if name != "" && !seen[name] {
+					seen[name] = true
+					names = append(names, name)
+				}
+			}
+		}
+		lines = append(lines, line)
+	}
+	out, _ := json.Marshal(review{strings.Join(lines, "\n"), strings.Join(names, "\n")})
+	return string(out)
+}
+
+func ApprovalDetails(text string) string {
+	quoted := strconv.QuoteToASCII(strings.Join(strings.Fields(text), " "))
+	return quoted[1:len(quoted)-1]
+}
+
+func ApprovalTitle(details string) string {
+	// The board caps the title. Review details and filenames also live in
+	// references, where every value remains available to the person.
+	if len(details) > 512 {
+		return "Accept paid work delivery after reviewing the details and marked files in the references"
+	}
+	return details
+}
+
+func ApprovalDigest(sprint, story, details, marked, base, contractor, fork string) string {
+	data, _ := json.Marshal([]string{sprint, story, details, marked, base, contractor, fork})
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func ApprovalState(doc, key, title, digest, details, marked string) string {
+	var view struct {
+		State, Source string
+		Need struct {
+			Key, Kind, Title string
+			Refs, Risk []string
+		}
+		Decision struct {
+			Option string `json:"option_id"`
+			Via string
+			By string
+			OnBehalfOf string `json:"on_behalf_of"`
+		}
+	}
+	refs := []string{"digest:sha256:"+digest, "delivery: "+details}
+	if marked != "" {
+		for _, name := range strings.Split(marked, "\n") {
+			refs = append(refs, "marked file: "+name)
+		}
+	}
+	if json.Unmarshal([]byte(doc), &view) != nil || view.Source != "needs" ||
+		view.Need.Key != key || view.Need.Kind != "decision" || view.Need.Title != title ||
+		!slices.Equal(view.Need.Refs, refs) || len(view.Need.Risk) != 1 || view.Need.Risk[0] != "money" {
+		return "invalid"
+	}
+	if view.State == "pending" {
+		return "pending"
+	}
+	d := view.Decision
+	if view.State == "allow" && d.Option == "yes" && d.By != "" && d.OnBehalfOf == "" {
+		switch d.Via {
+		case "human", "board", "chat", "remote":
+			return "allow"
+		}
+	}
+	return "deny"
+}
+
+func PayPalInput(to, member, price string) string {
+	for _, email := range []string{to, member} {
+		addr, err := mail.ParseAddress(strings.TrimSpace(email))
+		if err != nil || addr.Name != "" {
+			return "Give a valid PayPal and contractor email address."
+		}
+	}
+	cents, err := strconv.ParseInt(strings.ReplaceAll(price, ".", ""), 10, 64)
+	if err != nil || cents <= 0 {
+		return "Give a positive payment amount."
+	}
+	return ""
+}
+
+func StoryPaid(doc, story string) string {
+	var v struct {
+		Stories []struct {
+			Story string
+			Paid bool
+		}
+	}
+	if json.Unmarshal([]byte(doc), &v) == nil {
+		for _, row := range v.Stories {
+			if row.Story == story && row.Paid {
+				return "yes"
+			}
+		}
+	}
+	return ""
 }
 
 // Confirmed compares the owner's names with the marked paths: all of them,
@@ -359,26 +511,6 @@ func Confirmed(names, given string) string {
 		}
 	}
 	return "yes"
-}
-
-func FileList(doc string) string {
-	files := changedFiles(doc)
-	if len(files) == 0 {
-		return ""
-	}
-	lines := []string{}
-	for _, f := range files {
-		mark := ""
-		if marked(f.Filename) || marked(f.Previous) {
-			mark = " [workflow/script/build/package/test]"
-		}
-		line := strconv.QuoteToASCII(f.Filename)
-		if f.Previous != "" {
-			line += " (renamed from " + strconv.QuoteToASCII(f.Previous) + ")"
-		}
-		lines = append(lines, line+mark)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func PermissionProof(doc string) string {
@@ -677,12 +809,18 @@ github_job() {
     user_doc=$("$door" gh api user) || fail "GitHub unavailable; run paid-work job check $sprint $story --pr $pr." 1
     read_actor_id := go.Get(user_doc, "id")
     actor_id="$read_actor_id"
-    contractor_doc=$("$door" gh api "users/$github") || fail "Cannot resolve the approved contractor on GitHub." 1
+    contractor_doc=$("$door" gh api "user/$approved_contractor_id") || fail "Cannot resolve the approved contractor on GitHub." 1
     read_contractor_id := go.Get(contractor_doc, "id")
     contractor_id="$read_contractor_id"
     [ "$repo_id" = "$approved_repo_id" ] && [ "$contractor_id" = "$approved_contractor_id" ] || fail "Approved GitHub repository or account ID changed; owner review required." 1
     [ -n "$actor_id" ] && [ -n "$contractor_id" ] && [ "$actor_id" != "$contractor_id" ] || fail "The contractor's GitHub account cannot run job check or approve." 1
-    permission_doc=$("$door" gh api "repos/$repository/collaborators/$github/permission") || fail "Cannot read contractor repository permission; refuse approval." 1
+    read_current_login := go.Get(contractor_doc, "login")
+    current_login="$read_current_login"
+    [ -n "$current_login" ] || fail "GitHub returned no current contractor login." 1
+    if [ "$github" != "$current_login" ]; then
+        printf 'Contractor GitHub login changed from %s to %s (account ID %s).\n' "$github" "$current_login" "$contractor_id" >&2
+    fi
+    permission_doc=$("$door" gh api "repos/$repository/collaborators/$current_login/permission") || fail "Cannot read contractor repository permission; refuse approval." 1
     permission_ok := go.PermissionProof(permission_doc)
     [ "$permission_ok" = valid ] || fail "Contractor has write access or higher, or permission is unknown; refuse approval." 1
 }
@@ -715,13 +853,58 @@ review_files() {
     comparison := go.Comparison(checked_base_sha, checked_head)
     [ -n "$comparison" ] || fail "Missing comparison commits. Run job check again." 1
     files_doc=$("$door" gh api "repos/$repository/compare/$comparison") || fail "GitHub comparison unavailable." 1
-    file_list := go.FileList(files_doc)
+    merge_base := go.Get(files_doc, "merge_base_commit.sha")
+    diff_base := go.SHA(merge_base)
+    base_tree= head_tree= base_tree_sha= head_tree_sha=
+    if [ -n "$diff_base" ]; then
+        base_commit=$("$door" gh api "repos/$repository/git/commits/$diff_base") || base_commit=
+        read_base_tree_sha := go.CommitTree(base_commit, diff_base)
+        base_tree_sha="$read_base_tree_sha"
+        if [ -n "$base_tree_sha" ]; then
+            base_tree=$("$door" gh api "repos/$repository/git/trees/$base_tree_sha?recursive=1") || base_tree=
+        fi
+    fi
+    head_commit=$("$door" gh api "repos/$repository/git/commits/$checked_head") || head_commit=
+    read_head_tree_sha := go.CommitTree(head_commit, checked_head)
+    head_tree_sha="$read_head_tree_sha"
+    if [ -n "$head_tree_sha" ]; then
+        head_tree=$("$door" gh api "repos/$repository/git/trees/$head_tree_sha?recursive=1") || head_tree=
+    fi
+    files_review := go.Review(files_doc, base_tree, base_tree_sha, head_tree, head_tree_sha, view)
+    file_list := go.Get(files_review, "list")
     [ -n "$file_list" ] || fail "Cannot verify changed files (limit 100)." 1
-    read_names := go.MarkedNames(files_doc)
-    marked_names="$read_names"
-    read_flags := go.ConfirmFlags(marked_names)
-    confirm_flags="$read_flags"
+    read_marked_names := go.Get(files_review, "marked")
+    marked_names="$read_marked_names"
     printf 'https://github.com/%s/pull/%s\nReview aid only. Please read the commit on GitHub: https://github.com/%s/commit/%s\n%s\n' "$repository" "$pr" "$repository" "$checked_head" "$file_list"
+}
+require_usd() {
+    budget_currency := go.Get(view, "currency")
+    [ "$budget_currency" = USD ] || fail "Paid work supports only USD." 2
+}
+delivery_approval() {
+    description=$1
+    marked=$2
+    approval_details := go.ApprovalDetails(description)
+    approval_title := go.ApprovalTitle(approval_details)
+    approval_digest := go.ApprovalDigest(sprint, story, approval_details, marked, checked_base_sha, contractor_id, checked_fork)
+    [ -n "$approval_digest" ] || fail "Cannot identify this approval." 1
+    approval_key="paid-work-${approval_digest:0:32}"
+    approval_view=$("$door" approve show "key:$approval_key" --json 2>/dev/null) || approval_view=
+    if [ -z "$approval_view" ]; then
+        set -- approve request --json --kind decision --at owner --risk money --title "$approval_title" --key "$approval_key" \
+            --option yes --option no --recommend yes --ref "digest:sha256:$approval_digest" --ref "delivery: $approval_details"
+        while IFS= read -r name; do
+            [ -z "$name" ] || set -- "$@" --ref "marked file: $name"
+        done <<< "$marked"
+        "$door" "$@" >/dev/null || fail "Could not raise the delivery approval." 1
+        approval_view=$("$door" approve show "key:$approval_key" --json) || fail "Could not read delivery approval key:$approval_key." 1
+    fi
+    approval_state := go.ApprovalState(approval_view, approval_key, approval_title, approval_digest, approval_details, marked)
+    case "$approval_state" in
+        allow) ;;
+        pending) fail "Waiting for a person to answer yes on the approvals board (key:$approval_key). Then rerun the same command." 6 ;;
+        *) fail "A person's yes on the approvals board is required (key:$approval_key)." 1 ;;
+    esac
 }
 worker_check() {
     view=$("$door" sprint budget show "$sprint" --json) || fail "Check bashy sprint budget show $sprint." 1
@@ -836,6 +1019,8 @@ case "$role $verb" in
 "job award")
     need SPRINT "$sprint"; need --bidder "$bidder"; need --amount "$amount"; load_job "$sprint"
     need "a venue via job post" "$job_venue"
+    view=$("$door" sprint budget show "$sprint" --json) || fail "Could not read the sprint budget." 1
+    require_usd
     if [ -z "$bid" ] && [ "$job_venue" = directory ]; then
         award_ref := go.AwardRef(sprint, bidder, email, amount, job_venue)
         bid=$award_ref
@@ -964,6 +1149,13 @@ case "$role $verb" in
     github="$read_github"
     read_required := go.Get(view, "onboarding.checks")
     required="$read_required"
+    resolve_story
+    previous := go.LastDelivery(view, story)
+    if [ -n "$previous" ]; then
+        requested_pr=$pr
+        read_delivery "$previous"
+        [ "$pr" = "$requested_pr" ] || fail "This story already has PR $pr. Use job rebind with another PR." 1
+    fi
     github_job
     github_pr
     [ "$pr_state" = OPEN ] || fail "PR is already merged; owner review required." 1
@@ -987,13 +1179,13 @@ case "$role $verb" in
         rest=${line#*|}
         if [ "${rest%%|*}" != submitted ]; then
             printf 'paid-work: this bashy does not record the pull request as a delivery, so job approve will refuse it. Update bashy, then run job check again.\n' >&2
-            exit 0
+            exit 1
         fi
         printf 'PR %s commit %s is recorded as the delivery of %s\n' "$pr" "$head" "${rest#*|}"
-        if [ -n "$confirm_flags" ]; then
-            printf 'This pull request changes how the project is built or tested. Read the marked files; the approval must name them.\n'
+        if [ -n "$marked_names" ]; then
+            printf 'After reading every file, the person must name each marked file with --confirm-file NAME. Confirmation names:\n%s\n' "$marked_names"
         fi
-        printf 'After reading every file: bashy paid-work job approve %s %s --reviewed %s%s\n' "$sprint" "$story" "$head" "${confirm_flags:+ $confirm_flags}"
+        printf 'After reading every file: bashy paid-work job approve %s %s --reviewed %s\n' "$sprint" "$story" "$head"
     else
         run sprint budget delivery checks "$sprint" "$story" --head "$head" --result failed --detail "$check_result" --json >/dev/null || fail "Could not record failing checks." 1
         fail "PR $pr head $head: $check_result; run paid-work job check again." 1
@@ -1008,12 +1200,22 @@ case "$role $verb" in
     repository="$read_repository"
     read_github := go.Get(view, "onboarding.github")
     github="$read_github"
+    resolve_story
+    require_usd
+    already_paid := go.StoryPaid(view, story)
+    [ "$already_paid" != yes ] || fail "Story $story is already paid." 1
+    approval_story := go.Story(view, story)
+    [ -n "$approval_story" ] || fail "Cannot read the amount due." 1
+    due=${approval_story%%|*}
+    assigned=${approval_story#*|}; assigned=${assigned#*|}
+    bidder_name := go.Get(view, "bid.by")
+    [ -n "$bidder_name" ] || bidder_name=$assigned
     if [ -z "$repository" ]; then
         need --candidate "$candidate"
+        delivery_approval "Accept candidate $candidate for contractor $bidder_name on story $story; USD $due becomes due. Marked files: none" ""
         run sprint accept "$sprint" "$story" -m "owner reviewed candidate $candidate" || fail "Could not accept candidate $candidate." 1
         exit 0
     fi
-    resolve_story
     latest := go.LastDelivery(view, story)
     [ -n "$latest" ] || fail "No owner-held delivery; run paid-work job check $sprint $story --pr N." 1
     read_delivery "$latest"
@@ -1036,7 +1238,7 @@ case "$role $verb" in
     [ "$repo_id" = "$checked_repo" ] && [ "$contractor_id" = "$checked_author" ] && [ "$base" = "$checked_base" ] || fail "Repository, base or contractor identity changed; owner review required." 1
     github_pr
     if [ "$pr_state" = MERGED ] && [ "$head" != "$checked_head" ]; then
-        fail "Merged head differs from the checked commit. Inspect and revert the unreviewed change on GitHub and submit a new PR for review. No acceptance or payment." 1
+        fail "Merged head differs from the checked commit. Inspect and revert the unreviewed change on GitHub and use job rebind with another PR for review. No acceptance or payment." 1
     fi
     { [ "$fork_id" = "$checked_fork" ] || { [ "$pr_state" = MERGED ] && [ "$fork_id" = 0 ]; }; } && [ "$head" = "$checked_head" ] || fail "PR changed after check; run paid-work job check $sprint $story --pr $pr." 1
     initial_state=$pr_state
@@ -1044,14 +1246,16 @@ case "$role $verb" in
         checks_doc=$("$door" gh api "repos/$repository/commits/$head/check-runs?per_page=100") || fail "GitHub checks unavailable before intent." 1
         check_result := go.CheckProof(checks_doc, required, head)
         [ "$check_result" = passed ] || fail "Required checks changed before intent: $check_result." 1
-        review_files
-        names_ok := go.Confirmed(marked_names, confirmed)
-        if [ "$names_ok" != yes ]; then
-            [ -n "$confirm_flags" ] || fail "No file of this pull request needs --confirm-file. Leave it out." 1
-            fail "This pull request changes how the project is built or tested. Read the marked files, then name exactly these: $confirm_flags" 1
-        fi
-        github_pr
-        [ "$pr_state" = "$initial_state" ] && [ "$head" = "$checked_head" ] && [ "$base" = "$checked_base" ] || fail "PR changed before intent; no merge attempted." 1
+    fi
+    review_files
+    names_ok := go.Confirmed(marked_names, confirmed)
+    [ "$names_ok" = yes ] || fail "Read the marked files, then give --confirm-file NAME for each marked file and only those files. Run job check to list their confirmation names." 1
+    marked_summary=none
+    [ -z "$marked_names" ] || marked_summary="see the approval references"
+    delivery_approval "Accept delivery from $bidder_name (GitHub $current_login, ID $contractor_id), $repository PR $pr, commit $head; USD $due becomes due. Marked files: $marked_summary" "$marked_names"
+    github_pr
+    [ "$pr_state" = "$initial_state" ] && [ "$head" = "$checked_head" ] && [ "$base" = "$checked_base" ] || fail "PR changed before intent; no merge attempted." 1
+    if [ "$pr_state" = OPEN ] || [ "$state" = checked ]; then
         run sprint budget delivery preflight "$sprint" "$story" --head "$head" --json >/dev/null || fail "Sprint accept preflight failed; no merge attempted." 1
     fi
     if [ "$pr_state" = MERGED ]; then
@@ -1094,6 +1298,17 @@ case "$role $verb" in
     view=$("$door" sprint budget show "$sprint" --json) || fail "Could not read the budget of sprint $sprint." 1
     resolve_story
     v := go.Get(view, "bid.venue")
+    require_usd
+    already_paid := go.StoryPaid(view, story)
+    [ "$already_paid" != yes ] || fail "Story $story is already paid." 1
+    environment=
+    if [ "$v" = directory ]; then
+        case "$sandbox$real" in 1) ;; *) fail "Choose one: --sandbox (PayPal's test site, no real money, story stays unpaid) or --real-money." 2 ;; esac
+        environment=--real-money
+        [ -z "$sandbox" ] || environment=--sandbox
+    else
+        [ -z "$sandbox$real$paypal_email" ] || fail "--sandbox, --real-money and --paypal-email are for PayPal payments of a directory job." 2
+    fi
     line := go.Story(view, story)
     [ -n "$line" ] || fail "Story $story cannot be paid (see above)." 2
     price=${line%%|*}
@@ -1122,14 +1337,6 @@ case "$role $verb" in
         verified_merge := go.MergeProof(commit_doc, head)
         [ "$verified_merge" = "$recorded_merge" ] || fail "Merge parent differs from accepted head; no payment." 1
     fi
-    environment=
-    if [ "$v" = directory ]; then
-        case "$sandbox$real" in 1) ;; *) fail "Choose one: --sandbox (PayPal's test site, no real money, story stays unpaid) or --real-money." 2 ;; esac
-        environment=--real-money
-        [ -z "$sandbox" ] || environment=--sandbox
-    else
-        [ -z "$sandbox$real$paypal_email" ] || fail "--sandbox, --real-money and --paypal-email are for PayPal payments of a directory job." 2
-    fi
     payvenue=$v
     if [ "$v" = directory ]; then
         payvenue=paypal
@@ -1139,11 +1346,15 @@ case "$role $verb" in
     payment_key := go.PaymentKey(view, sprint, story)
     [ -n "$payment_key" ] || fail "Missing contract payment key." 1
     # Atomic reservation survives lost replies and ledger failures. Only the
-    # explicit pre-send approval-pending response permits an automatic retry.
+    # explicit pre-send response permits an automatic retry.
     guard="$home/paid-work/payments/$payment_key"
     [ -z "$sandbox" ] || guard="$home/paid-work/payments/sandbox-$payment_key"
     case "$v" in
-        directory) need --email "$email" ;;
+        directory)
+            need --email "$email"
+            recipient=${paypal_email:-$email}
+            input_error := go.PayPalInput(recipient, email, price)
+            [ -z "$input_error" ] || fail "$input_error" 2 ;;
         freelancer) need --milestone "$milestone" ;;
     esac
     if [ -z "$dry" ] && { [ "$v" = directory ] || [ "$v" = freelancer ]; }; then

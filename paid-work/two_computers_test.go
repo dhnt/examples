@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const paidBudget = `{"bid":{"venue":"directory"},"stories":[{"story":"abcdef123456","assignee":"Pat Lee","status":"done","price_cents":30000}]}`
+const paidBudget = `{"currency":"USD","bid":{"venue":"directory"},"stories":[{"story":"abcdef123456","assignee":"Pat Lee","status":"done","price_cents":30000}]}`
 
 func readLog(t *testing.T, r *rig) string {
 	t.Helper()
@@ -34,14 +34,14 @@ func TestCheckSaysWhoseDeliveryItIs(t *testing.T) {
 	}
 	r = approvalRig(t)
 	patch(t, r, "status=submitted;", "status=todo;")
-	if out, code := check(t, r); code != 0 || strings.Contains(out, "is recorded as the delivery") || !strings.Contains(out, "Update bashy") {
+	if out, code := check(t, r); code == 0 || strings.Contains(out, "is recorded as the delivery") || !strings.Contains(out, "Update bashy") {
 		t.Fatalf("%d %s", code, out)
 	}
 }
 
 func TestMarkedFilesNeedTheirNames(t *testing.T) {
 	r := approvalRig(t)
-	const files = `{"files":[{"filename":".github/workflows/test.yml"},{"filename":"src/main.go"},{"filename":"docs/a b.md","previous_filename":"scripts/a b.sh"},{"filename":"tests/x\ny.txt"}]}`
+	const files = `{"merge_base_commit":{"sha":"dddddddddddddddddddddddddddddddddddddddd"},"files":[{"filename":".github/workflows/test.yml"},{"filename":"src/main.go","status":"modified"},{"filename":"docs/a b.md","previous_filename":"scripts/a b.sh"},{"filename":"tests/x\ny.txt"}]}`
 	patch(t, r, filesLine, filesLine+` printf '%s\n' '`+files+`'; exit 0 ;; never)`)
 	out, code := check(t, r)
 	if code != 0 {
@@ -49,11 +49,11 @@ func TestMarkedFilesNeedTheirNames(t *testing.T) {
 	}
 	names := []string{`.github/workflows/test.yml`, `docs/a b.md`, `scripts/a b.sh`, `"tests/x\ny.txt"`}
 	for _, name := range names {
-		if !strings.Contains(out, "--confirm-file '"+name+"'") {
+		if !strings.Contains(out, "\n"+name+"\n") {
 			t.Fatalf("check does not show how to confirm %s: %s", name, out)
 		}
 	}
-	if strings.Contains(out, "--confirm-file 'src/main.go'") {
+	if strings.Contains(out, "src/main.go\" [confirm file]") || strings.Contains(out, "--reviewed "+headA+" --confirm-file") {
 		t.Fatalf("ordinary file needs a confirmation: %s", out)
 	}
 	args := func(names ...string) []string {
@@ -65,7 +65,7 @@ func TestMarkedFilesNeedTheirNames(t *testing.T) {
 	}
 	for _, try := range [][]string{nil, names[:3], append(names[:4:4], "src/main.go")} {
 		out, code := r.run(args(try...)...)
-		if code == 0 || !strings.Contains(out, "--confirm-file '.github/workflows/test.yml'") {
+		if code == 0 || !strings.Contains(out, "--confirm-file NAME") {
 			t.Fatalf("approved with %q: %d %s", try, code, out)
 		}
 		if b, _ := os.ReadFile(r.state + ".audit"); strings.Contains(string(b), "delivery intent") || strings.Contains(string(b), "PUT") {
@@ -208,5 +208,128 @@ func TestPayPreview(t *testing.T) {
 	out, code := r.run("job", "pay", "926", "abcdef", "--email", "pat@example.test", "--real-money", "--dry-run")
 	if calls := readLog(t, r); code != 0 || strings.Contains(out, "outcome unknown") || !strings.Contains(out, "paypal payout") || strings.Contains(calls, "paypal\tpayout") || reservations(t, r) != 0 {
 		t.Fatalf("%d %s %s", code, out, calls)
+	}
+}
+
+func TestTreeModesAndUnknownFilesRequireConfirmation(t *testing.T) {
+	r := approvalRig(t)
+	const files = `{"merge_base_commit":{"sha":"dddddddddddddddddddddddddddddddddddddddd"},"files":[{"filename":"src/main.go","status":"modified"},{"filename":"src/link.go","status":"added"},{"filename":"src/module.go","status":"added"},{"filename":"src/unit_test.go","status":"added"},{"filename":"ci/source.go","status":"added"},{"filename":"docs/sprint-1.md","status":"added"},{"filename":"tsconfig.json","status":"added"},{"filename":"unknown.txt","status":"added"}]}`
+	replacement := filesLine + ` printf '%s\n' '` + files + `'; exit 0 ;; never)`
+	oldTree := `sha=${3##*/}; sha=${sha%%\?*}`
+	replacementTree := oldTree + `
+  if [ "$sha" = "$head" ]; then
+    printf '{"sha":"%s","truncated":false,"tree":[{"path":"src/main.go","mode":"100755","type":"blob"},{"path":"src/link.go","mode":"120000","type":"blob"},{"path":"src/module.go","mode":"160000","type":"commit"}]}\n' "$sha"
+    exit 0
+  fi`
+	door := strings.Replace(approvalDoor, filesLine, replacement, 1)
+	door = strings.Replace(door, oldTree, replacementTree, 1)
+	if err := os.WriteFile(r.door, []byte(door), 0700); err != nil {
+		t.Fatal(err)
+	}
+	out, code := check(t, r)
+	if code != 0 || strings.Count(out, "[confirm file]") != 8 {
+		t.Fatalf("file review: %d %s", code, out)
+	}
+	audit, _ := os.ReadFile(r.state + ".audit")
+	if !strings.Contains(string(audit), "/git/commits/"+headA) ||
+		!strings.Contains(string(audit), "/git/trees/"+headA+"?recursive=1") {
+		t.Fatalf("tree lookup missing: %s", audit)
+	}
+}
+
+func TestInvalidPayeeLeavesNoReservation(t *testing.T) {
+	r := newRig(t)
+	r.budget = paidBudget
+	args := []string{"job", "pay", "926", "abcdef", "--email", "pat@example.test", "--sandbox"}
+	out, code := r.run(append(args, "--paypal-email", "nonsense")...)
+	if code == 0 || !strings.Contains(out, "valid PayPal") || reservations(t, r) != 0 ||
+		strings.Contains(readLog(t, r), "paypal\tpayout") {
+		t.Fatalf("invalid email: %d %s", code, out)
+	}
+	if out, code := r.run(args...); code != 0 {
+		t.Fatalf("valid retry: %d %s", code, out)
+	}
+}
+
+func TestOnlyUSDAwardsAndPayments(t *testing.T) {
+	r := newRig(t)
+	r.budget = strings.Replace(paidBudget, "USD", "EUR", 1)
+	if out, code := r.run("job", "create", "926", "--min", "400", "--max", "800", "--app", "bikes", "--team", "crew", "--summary", "A story"); code != 0 {
+		t.Fatal(out)
+	}
+	if out, code := r.run("job", "post", "926", "--venue", "directory"); code != 0 {
+		t.Fatal(out)
+	}
+	readLog(t, r)
+	for _, args := range [][]string{
+		{"job", "award", "926", "--bidder", "pat", "--email", "pat@example.test", "--amount", "600"},
+		{"job", "pay", "926", "abcdef", "--email", "pat@example.test", "--sandbox"},
+	} {
+		out, code := r.run(args...)
+		if code != 2 || strings.TrimSpace(out) != "paid-work: Paid work supports only USD." ||
+			strings.Contains(readLog(t, r), "payout") || reservations(t, r) != 0 {
+			t.Fatalf("%v: %d %s", args, code, out)
+		}
+	}
+}
+
+func TestDeliveryWaitsForHumanApproval(t *testing.T) {
+	r := approvalRig(t)
+	if out, code := check(t, r); code != 0 {
+		t.Fatal(out)
+	}
+	for _, scenario := range []string{"approval-pending", "approval-agent"} {
+		r.scenario = scenario
+		if out, code := approve(t, r); code == 0 || !strings.Contains(out, "approvals board") {
+			t.Fatalf("%s: %d %s", scenario, code, out)
+		}
+		if _, err := os.Stat(r.state + ".pr"); !os.IsNotExist(err) {
+			t.Fatal("merge attempted before human approval")
+		}
+	}
+	r.scenario = ""
+	if out, code := approve(t, r); code != 0 {
+		t.Fatalf("human yes: %d %s", code, out)
+	}
+	audit, _ := os.ReadFile(r.state + ".audit")
+	for _, want := range []string{"--at owner", "worker-agent", "fixture/project PR 7", headA, "USD 100.00", "Marked files:"} {
+		if !strings.Contains(string(audit), want) {
+			t.Fatalf("approval missing %q: %s", want, audit)
+		}
+	}
+}
+
+func TestContractorRenameUsesRecordedID(t *testing.T) {
+	r := approvalRig(t)
+	door := strings.Replace(approvalDoor, `"login":"worker"`, `"login":"new-worker"`, 1)
+	door = strings.Replace(door, "collaborators/worker/permission", "collaborators/new-worker/permission", 1)
+	if err := os.WriteFile(r.door, []byte(door), 0700); err != nil {
+		t.Fatal(err)
+	}
+	out, code := check(t, r)
+	if code != 0 || !strings.Contains(out, "from worker to new-worker (account ID 20)") {
+		t.Fatalf("renamed contractor: %d %s", code, out)
+	}
+}
+
+func TestPaidStoryHasNoAcceptanceHint(t *testing.T) {
+	r := newRig(t)
+	r.budget = strings.Replace(paidBudget, `"status":"done"`, `"status":"done","paid":true`, 1)
+	out, code := r.run("job", "pay", "926", "abcdef")
+	if code == 0 || !strings.Contains(out, "already paid") || strings.Contains(out, "approve") ||
+		strings.Contains(out, "accept") {
+		t.Fatalf("paid story: %d %s", code, out)
+	}
+}
+
+func TestSecondPRNamesRebind(t *testing.T) {
+	r := approvalRig(t)
+	if err := os.WriteFile(r.state+".ledger", []byte("checked\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	patch(t, r, `\"pr\":7`, `\"pr\":6`)
+	out, code := check(t, r)
+	if code == 0 || !strings.Contains(out, "job rebind") {
+		t.Fatalf("second PR: %d %s", code, out)
 	}
 }
