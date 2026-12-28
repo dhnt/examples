@@ -8,6 +8,7 @@ The owner posts a small job, the contractor delivers a pull request from their o
 - Two GitHub accounts, one for each.
 - Two computers, or two system users on one computer. Run the owner's commands and keep the sprint ledger under the **owner's own system user**. A program that runs as that user can write the ledger. Contractor agents never run as that user and have no access to its files or credentials.
 - `bashy` on both sides, signed in to dhnt.io (`bashy profile show`) and to GitHub (`bashy gh auth status`).
+- Both bashy installations need at least **the release after v1.0.0-rc.64**. `job create` and the contractor's first command check the ledger capability before anything is posted or sent.
 - For a PayPal payment: a PayPal REST app of the owner with Payouts turned on.
 
 On each side, register the commands from a checkout of this repository:
@@ -18,7 +19,10 @@ On each side, register the commands from a checkout of this repository:
 
 ## Owner: prepare the project
 
-1. Create a **public** repository that your account or organization owns, with one default branch. Add the task and a workflow that runs the test, for example a job named `test`.
+1. Create a **public** repository that your account or organization owns, with one default branch. Add the task file and a workflow that runs the test, for example a job named `test`.
+
+       mkdir -p docs
+       printf '# Task\nDescribe the change and its acceptance test here.\n' > docs/contract.md
 2. Make the sprint and its story in that repository. `--spec` names the task file.
 
        bashy sprint add "TITLE" --spec docs/contract.md --primary-goal "GOAL"
@@ -103,13 +107,13 @@ Send the pull request number to the owner. That is the whole delivery. `work cla
 
    It reads GitHub, prints the link and every changed file, and verifies the author, the fork, the target branch and the required checks. When all pass, the ledger records this commit as the bidder's delivery. A new commit needs a new check. If you first look after the deadline, `--late-ok REASON` records why you accept that.
 3. Open the link and read every changed file and the checks.
-4. Approve the exact commit you read. `job check` prints the command.
+4. `job check` labels files that need explicit confirmation. Ordinary source and test files in normal folders can be plain. CI, hooks, task and package files, install and build scripts, dot files, executables, links, submodules, binary files, changed licence or security files, and the acceptance test named by the task are marked. **A person still reads the whole change.** The comparison and Git trees identify the exact paths and modes. Add one `--confirm-file NAME` per marked path to the printed command, with each name as one shell argument; use none when there are no marked paths.
+
+5. Approve the exact commit you read. Run the command printed by `job check`, with the marked names added as described in step 4:
 
        bashy paid-work job approve SPRINT STORY --reviewed SHA
 
-   `job check` lists every changed file. Only ordinary Go source below `src/` and the plain `hello.txt` used in the walkthrough can go unmarked, where tools do not run them or read them by name. Tests, configuration for any tool, lock files, links, submodules, mode changes, files under dot folders, `ci/`, `bin/`, `vendor/`, and the task text always need `--confirm-file NAME`. Uncertain files are marked. The comparison names the changed paths, and the Git trees at the exact commits provide the file types and modes.
-
-3. After reading the files, the person adds one `--confirm-file NAME` per marked name, passing each name as a single shell argument, and runs the printed command. Open the request with `bashy approve show key:KEY` to see the contractor, PR, exact commit, amount that becomes due, and marked-file references. A person answers yes, then reruns the same command. Every new head needs its own check and approval. The command checks the branch again after merging and stops acceptance and payment if it changed.
+   On the owner's approvals page, read the contractor, PR, commit, amount due and each marked file. The request recommends **no**; choose yes only after review. Then rerun the same command. If you chose no, change the answer on that page before retrying. Every new head needs its own check and approval. The command checks the branch again after merging and stops acceptance and payment if it changed.
 
    The approvals board distinguishes agent answers from human answers. Programs with the owner's operating-system access can edit local approvals and ledger data, set the conductor identity used by local commands, run lower-level commands, and use the owner's GitHub or PayPal credentials. Keep those programs and credentials within your trust boundary.
 
@@ -122,7 +126,7 @@ Awards and payments use USD. Choose the PayPal environment every time. `--sandbo
     bashy secret exec paypal/sandbox-client-id=PAYPAL_CLIENT_ID paypal/sandbox-secret=PAYPAL_CLIENT_SECRET -- \
       bashy paid-work job pay SPRINT STORY --email EMAIL --sandbox
 
-The first run raises an approval that shows `SANDBOX` or `REAL MONEY`, the amount and the address. Read it with `bashy approve list` and `bashy approve show ID`, allow it with `bashy approve allow ID --option yes`, then run the same command again. The live credentials are `paypal/client-id` and `paypal/secret`.
+The first run raises an approval that shows `SANDBOX` or `REAL MONEY`, the amount and the address. Read it with `bashy approve list` and `bashy approve show ID`, answer on the owner's approvals page, then run the same command again. The live credentials are `paypal/client-id` and `paypal/secret`.
 
 - `--dry-run` prints the payout and sends nothing.
 - `--paypal-email ADDRESS` pays to another PayPal address of the contractor. The approval then names both addresses.

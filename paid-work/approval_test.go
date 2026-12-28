@@ -56,9 +56,11 @@ case "$1 $2" in
      state=pending; via=human
      [ "$key" != "$(cat "$FAKE_STATE.human-key" 2>/dev/null || true)" ] || state=allow ;;
    approval-agent) state=allow; via=delegate ;;
+   approval-no) state=deny; via=human ;;
    *) state=allow; via=human ;;
  esac
- printf '{"source":"needs","state":"%s","decision":{"by":"owner","via":"%s","option_id":"yes"},"need":%s}\n' "$state" "$via" "$(cat "$FAKE_STATE.$key")" ;;
+ option=yes; [ "$state" != deny ] || option=no
+ printf '{"source":"needs","state":"%s","decision":{"by":"owner","via":"%s","option_id":"%s"},"need":%s}\n' "$state" "$via" "$option" "$(cat "$FAKE_STATE.$key")" ;;
 "sprint accept") printf 'accepted\n' > "$ledger"; printf 'accepted\n' ;;
 "profile show") case "$3" in --json) printf '{"profile":{"id":"owner-profile"}}\n' ;; *) printf '{"profile":{"id":"worker-profile"}}\n' ;; esac ;;
 "member ls") printf '{"members":[{"email":"worker@example.test","circle":"work-apps","status":"active"}]}\n' ;;

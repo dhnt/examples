@@ -48,6 +48,7 @@ const fakeDoor = `#!/bin/sh
 ) >> "$FAKE_LOG"
 case "$1 $2" in
     "sprint budget")
+        if [ "$3" = capabilities ]; then printf '{"checked_delivery":true}\n'; exit 0; fi
         case "$3" in
             show) printf '%s\n' "$FAKE_BUDGET" ;;
             bid) case "$*" in *" --amount 900 "*) exit 1 ;; esac; printf '{}\n' ;;

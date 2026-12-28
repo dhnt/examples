@@ -57,11 +57,11 @@ the fork, open a pull request and send its number to the owner.
 
 The owner runs `job check --pr N`. When the author, fork, branch and checks are
 right, the ledger records that commit as the bidder's delivery. `job check`
-lists every changed file. Only ordinary Go source below `src/` and the plain
-`hello.txt` used in the walkthrough can go unmarked, where tools do not run
-them or read them by name. Tests, configuration for any tool, lock files, links, submodules,
-mode changes, files under dot folders, `ci/`, `bin/`, `vendor/`, and the task
-text always need `--confirm-file NAME`. Uncertain files are marked. The
+lists every changed file. Ordinary source and test files in normal folders
+can go unmarked. CI, hooks, task and package files, install and build scripts,
+dot files, executables, links, submodules, binary files, changed licence or
+security files, and the acceptance test named by the task need `--confirm-file NAME`.
+Uncertain files are marked. The
 comparison names the changed paths, and the Git trees at the exact commits
 provide the file types and modes. The person reads all files and adds each
 marked name to the printed `job approve --reviewed SHA` command. A person
@@ -260,8 +260,8 @@ func Comparison(base, head string) string {
 	return base + "..." + head
 }
 
-// plainContent is the short allowlist for ordinary source and text paths.
-// Everything else requires the owner's explicit file confirmation.
+// plainContent covers ordinary source and test files, but excludes paths
+// that execute by convention or control builds, dependencies or permissions.
 func plainContent(name string) bool {
 	if strconv.QuoteToASCII(name) != "\""+name+"\"" {
 		return false
@@ -273,23 +273,34 @@ func plainContent(name string) bool {
 			return false
 		}
 		switch part {
-		case "ci", "bin", "vendor", "scripts", "tools", "config", "configs", "build", "testdata":
-			return false
-		}
-		if strings.Contains(part, "test") || strings.Contains(part, "config") ||
-			strings.Contains(part, "lock") || strings.Contains(part, "workflow") {
+		case "ci", "bin", "vendor", "scripts", "tools", "config", "configs", "build", "testdata", "hooks", ".git", ".github":
 			return false
 		}
 	}
-	if lower == "hello.txt" {
+	base := parts[len(parts)-1]
+	for _, prefix := range []string{"license", "licence", "copying", "security", "makefile", "dockerfile", "taskfile", "justfile", "build", "install", "setup", "configure", "conftest"} {
+		if base == prefix || strings.HasPrefix(base, prefix+".") || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+"_") {
+			return false
+		}
+	}
+	if strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml") || strings.HasSuffix(base, ".toml") ||
+		strings.HasSuffix(base, ".json") || strings.HasSuffix(base, ".xml") || strings.HasSuffix(base, ".mod") ||
+		strings.HasSuffix(base, ".sum") || strings.HasSuffix(base, ".mk") || strings.HasSuffix(base, ".bsh") {
+		return false
+	}
+	if base == "hello.txt" { return true }
+	switch path.Ext(base) {
+	case ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".scss", ".sh", ".bash", ".zsh", ".rs", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".rb", ".php", ".swift", ".kt", ".kts", ".sql", ".vue", ".svelte":
 		return true
 	}
-	return strings.HasPrefix(lower, "src/") && path.Ext(lower) == ".go"
+	return false
 }
 
 type changedFile struct {
 	Filename string `json:"filename"`
 	Previous string `json:"previous_filename"`
+	SHA string `json:"sha"`
+	Patch *string `json:"patch"`
 }
 
 type treeEntry struct {
@@ -337,7 +348,7 @@ func ordinary(entry treeEntry) bool {
 }
 
 func ordinaryChange(f changedFile, before, after map[string]treeEntry, protected map[string]bool) bool {
-	if before == nil || after == nil || !plainContent(f.Filename) || protected[f.Filename] {
+	if before == nil || after == nil || !plainContent(f.Filename) || protected[f.Filename] || (f.SHA != "" && f.Patch == nil) {
 		return false
 	}
 	old, new := before[f.Filename], after[f.Filename]
@@ -892,7 +903,7 @@ delivery_approval() {
     approval_view=$("$door" approve show "key:$approval_key" --json 2>/dev/null) || approval_view=
     if [ -z "$approval_view" ]; then
         set -- approve request --json --kind decision --at owner --risk money --title "$approval_title" --key "$approval_key" \
-            --option yes --option no --recommend yes --ref "digest:sha256:$approval_digest" --ref "delivery: $approval_details"
+            --option "yes:Merge and accept the checked delivery" --option "no:Do not merge this delivery" --recommend no --ref "digest:sha256:$approval_digest" --ref "delivery: $approval_details"
         while IFS= read -r name; do
             [ -z "$name" ] || set -- "$@" --ref "marked file: $name"
         done <<< "$marked"
@@ -903,7 +914,7 @@ delivery_approval() {
     case "$approval_state" in
         allow) ;;
         pending) fail "Waiting for a person to answer yes on the approvals board (key:$approval_key). Then rerun the same command." 6 ;;
-        *) fail "A person's yes on the approvals board is required (key:$approval_key)." 1 ;;
+        *) fail "A person's yes on the approvals board is required (key:$approval_key). To change a no, open this request on the approvals board and change its answer to yes, then rerun the same command." 1 ;;
     esac
 }
 worker_check() {
@@ -925,6 +936,11 @@ worker_check() {
     github="$read_github"
 }
 known_bidder() { "$door" agent show "$bidder" >/dev/null 2>&1 || fail "No agent named $bidder, and the name cannot change after the award. Check bashy agent list, or add it: bashy agent add $bidder --tool TOOL --model MODEL." 2; }
+require_checked_delivery_ledger() {
+    capability_doc=$("$door" sprint budget capabilities --json 2>/dev/null) || capability_doc=
+    has_checked_delivery := go.Get(capability_doc, "checked_delivery")
+    [ "$has_checked_delivery" = true ] || fail "Please update bashy to the release after v1.0.0-rc.64 before paid work: this ledger cannot record a checked delivery." 2
+}
 if [ "$role" = review ]; then
     need SPRINT "$sprint"; need STORY "$story"; shift 2 2>/dev/null || true
     text="$*"; need TEXT "$text"
@@ -934,6 +950,7 @@ fi
 
 case "$role $verb" in
 "job create")
+    require_checked_delivery_ledger
     need SPRINT "$sprint"; need --min "$min"; need --max "$max"; need --app "$app"; need --team "$team"; need --summary "$summary"
     [ ! -f "$jobs/$sprint.env" ] || fail "A job already exists. Run bashy paid-work job show $sprint." 2
     contract=--contract
@@ -1407,6 +1424,7 @@ case "$role $verb" in
     run sprint budget paid "$sprint" "$story" --venue "$pvenue" --ref "${pref:-$story}" --json || fail "Paid on $pvenue, but the ledger was not updated; rerun bashy sprint budget paid $sprint $story --venue $pvenue --ref ${pref:-REF}." 1
     ;;
 "work find")
+    require_checked_delivery_ledger
     need NEED "$sprint"
     case "${venue:-directory}" in
         freelancer) run freelancer search "$*"; exit $? ;;
@@ -1416,6 +1434,7 @@ case "$role $verb" in
     run directory search "$*" --master "$master" --json
     ;;
 "work apply")
+    require_checked_delivery_ledger
     case "${venue:-directory}" in
         freelancer)
             need --source "$sourcefile"; need --pack "$packfile"
@@ -1427,6 +1446,7 @@ case "$role $verb" in
     run group apply "$sprint" -m "$msg" ${meet:+--meet "$meet"}
     ;;
 "work accept")
+    require_checked_delivery_ledger
     need INVITATION_ID "$sprint"
     run member accept "$sprint" --circle "${circle:-guest}" --json
     ;;
