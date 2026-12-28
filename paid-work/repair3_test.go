@@ -34,7 +34,7 @@ case "$1 $2" in`, 1)
 
 func TestOrdinarySourceAndTestsArePlainAcrossLanguages(t *testing.T) {
 	plain := []string{"main.go", "tests/unit_test.go", "src/main.py", "lib/widget.ts", "cmd/main.sh", "pkg/x.rs", "internal/a.java", "app/main.jsx", "src/config.go", "src/clock.go", "pkg/workflow.go"}
-	marked := []string{".github/workflows/test.yml", "ci/test.yml", "Makefile", "Jenkinsfile", "CMakeLists.txt", "tasks/release.sh", "package.json", "go.mod", "package-lock.json", "requirements.txt", "Gemfile", "uv.lock", "gradlew", "scripts/install.sh", "build.sh", ".env", "hooks/pre-commit", "LICENSE", "SECURITY.md"}
+	marked := []string{".github/workflows/test.yml", "ci/test.yml", "Makefile", "Jenkinsfile", "CMakeLists.txt", "tasks/release.sh", "package.json", "Package.swift", "Podfile", "go.mod", "package-lock.json", "requirements.txt", "Gemfile", "uv.lock", "gradlew", "scripts/install.sh", "build.sh", "deploy.sh", ".env", "hooks/pre-commit", "LICENSE", "SECURITY.md"}
 	r := approvalRig(t)
 	var files []map[string]string
 	var tree []map[string]string

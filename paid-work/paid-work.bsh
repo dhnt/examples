@@ -279,13 +279,13 @@ func safePath(name string) bool {
 	}
 	base := parts[len(parts)-1]
 	switch base {
-	case "jenkinsfile", "cmakelists.txt", "gemfile", "pipfile", "gradlew", "mvnw", "go.work", "go.work.sum", "procfile", "vagrantfile", "brewfile":
+	case "jenkinsfile", "cmakelists.txt", "gemfile", "pipfile", "gradlew", "mvnw", "go.work", "go.work.sum", "procfile", "vagrantfile", "brewfile", "package.swift", "podfile", "workspace":
 		return false
 	}
 	if strings.HasPrefix(base, "requirements.") || strings.HasPrefix(base, "requirements-") || strings.HasSuffix(base, ".lock") {
 		return false
 	}
-	for _, prefix := range []string{"license", "licence", "copying", "security", "makefile", "dockerfile", "taskfile", "justfile", "build", "install", "setup", "configure", "conftest"} {
+	for _, prefix := range []string{"license", "licence", "copying", "security", "makefile", "dockerfile", "taskfile", "justfile", "build", "install", "setup", "configure", "conftest", "deploy", "publish", "release", "bootstrap"} {
 		if base == prefix || strings.HasPrefix(base, prefix+".") || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+"_") {
 			return false
 		}
