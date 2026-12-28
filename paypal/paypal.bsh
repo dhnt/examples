@@ -6,8 +6,13 @@ description: Pay a contributor from the app owner's own PayPal account through t
 ---
 `bashy paypal VERB ... [--dry-run] [--json]`
 
-    bashy paypal payout --to EMAIL --amount 300 [--currency USD] [--note TEXT] [--ref STORY]
-    bashy paypal status PAYOUT_BATCH_ID
+    bashy paypal payout --sandbox|--real-money --to EMAIL --amount 300 [--currency USD] [--note TEXT] [--ref STORY] [--member EMAIL]
+    bashy paypal status PAYOUT_BATCH_ID --sandbox|--real-money
+
+Every call names its environment. `--sandbox` uses PayPal's test site with test
+accounts and no real money. `--real-money` pays from the owner's live account.
+The approval title and the output say which one it is. Each environment has its
+own approval and its own receipt.
 
 A payout first prints `"status":"pending"` (exit 6) with the approval key and
 raises `bashy approve request --kind decision --risk money` titled with the
@@ -17,15 +22,18 @@ Approval binds the exact payout. Paid-work supplies a separate contract key
 for PayPal’s `sender_batch_id`. Standalone payouts use the approval digest.
 A receipt under `$BASHY_HOME/paypal/sent` makes a rerun print the first result
 instead of sending again. `--dry-run` prints the payout and calls nothing. A
-declined approval sends nothing.
+declined approval, or a sign-in that is missing or refused, prints
+`"status":"not-sent"`: no payout request was made. `--member EMAIL` is the
+contractor's own address; when it differs from `--to`, the approval says so.
 
 The money moves from the owner's PayPal account to the payee's; dhnt holds
 and moves none. Credentials are the owner's REST app client id and secret:
 keep them in the vault and pass them scoped, `bashy secret exec
 paypal/client-id=PAYPAL_CLIENT_ID paypal/secret=PAYPAL_CLIENT_SECRET -- bashy
-paypal ...`. `PAYPAL_API` overrides the base URL (`https://api-m.paypal.com`;
-the sandbox is `https://api-m.sandbox.paypal.com`; http on loopback only, for
-a test fake). Endpoint shapes follow PayPal's public Payouts API docs and are
+paypal ...`. The sandbox has its own id and secret; keep them as
+`paypal/sandbox-client-id` and `paypal/sandbox-secret`. `PAYPAL_API` is only
+for a test fake on loopback; any other address must match the chosen
+environment. Endpoint shapes follow PayPal's public Payouts API docs and are
 re-checked at the source before real use.
 ~~~
 
@@ -51,11 +59,33 @@ type request struct {
 	Body   json.RawMessage `json:"body,omitempty"`
 	Title  string          `json:"title"`
 	Digest string          `json:"digest"`
+	// Plain identifies the payout without its environment.
+	Plain string `json:"plain"`
+}
+
+// Base is the PayPal address of the chosen environment. An override must be
+// the same address, or a test fake on loopback.
+func Base(environment, override string) (string, error) {
+	base := map[string]string{"sandbox": "https://api-m.sandbox.paypal.com", "real-money": "https://api-m.paypal.com"}[environment]
+	if base == "" {
+		return "", fmt.Errorf("unknown environment %q", environment)
+	}
+	if override == "" || strings.TrimRight(override, "/") == base {
+		return base, nil
+	}
+	if _, err := endpoint(override, "/"); err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(override)
+	if h := u.Hostname(); h != "127.0.0.1" && h != "::1" && h != "localhost" {
+		return "", fmt.Errorf("PAYPAL_API %q is not the address of --%s (%s); unset PAYPAL_API", override, environment, base)
+	}
+	return override, nil
 }
 
 // Payout builds one payout to one email. Approval binds the entire request.
 // Contract payments use their own stable batch ID.
-func Payout(to, amount, currency, note, ref, paymentKey string) (string, error) {
+func Payout(environment, to, amount, currency, note, ref, member, paymentKey string) (string, error) {
 	addr, err := mail.ParseAddress(strings.TrimSpace(to))
 	if err != nil || addr.Name != "" {
 		return "", fmt.Errorf("--to %q: give the payee's PayPal email address", to)
@@ -79,8 +109,22 @@ func Payout(to, amount, currency, note, ref, paymentKey string) (string, error) 
 		seed, _ = json.Marshal([]any{addr.Address, value, cur, note, ref, paymentKey})
 	}
 	sum := sha256.Sum256(seed)
+	plain := hex.EncodeToString(sum[:])
+	who := ""
+	if member = strings.TrimSpace(member); member != "" {
+		m, err := mail.ParseAddress(member)
+		if err != nil || m.Name != "" {
+			return "", fmt.Errorf("--member %q: give the contractor's email address", member)
+		}
+		if !strings.EqualFold(m.Address, addr.Address) {
+			who = m.Address
+		}
+	}
+	seed, _ = json.Marshal([]string{environment, plain, who})
+	sum = sha256.Sum256(seed)
 	digest := hex.EncodeToString(sum[:])
-	batchID := digest[:30]
+	// PayPal refuses a batch id it has seen, whatever the approval was.
+	batchID := plain[:30]
 	if paymentKey != "" {
 		batchID = paymentKey[:30]
 	}
@@ -92,11 +136,18 @@ func Payout(to, amount, currency, note, ref, paymentKey string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	title := fmt.Sprintf("Pay %s %s to %s through PayPal", value, cur, addr.Address)
+	title := "REAL MONEY: "
+	if environment == "sandbox" {
+		title = "SANDBOX TEST, no real money: "
+	}
+	title += fmt.Sprintf("Pay %s %s to %s through PayPal", value, cur, addr.Address)
 	if ref != "" {
 		title += " for " + ref
 	}
-	out, err := json.Marshal(request{Method: "POST", Path: "/v1/payments/payouts", Body: b, Title: title, Digest: digest})
+	if who != "" {
+		title += "; this address differs from the contractor's address " + who
+	}
+	out, err := json.Marshal(request{Method: "POST", Path: "/v1/payments/payouts", Body: b, Title: title, Digest: digest, Plain: plain})
 	return string(out), err
 }
 
@@ -235,6 +286,14 @@ func Send(base, id, secret, req string) (string, error) {
 	return call(base, id, secret, r.Method, r.Path, r.Body)
 }
 
+// SignIn proves that the credentials work, before anything is sent.
+func SignIn(base, id, secret string) (string, error) {
+	if _, err := token(base, id, secret); err != nil {
+		return "", err
+	}
+	return "ok", nil
+}
+
 // Status reads one payout batch.
 func Status(base, id, secret, batch string) (string, error) {
 	b := strings.TrimSpace(batch)
@@ -246,13 +305,16 @@ func Status(base, id, secret, batch string) (string, error) {
 ~~~
 
 fail() { printf 'paypal: %s\n' "$1" >&2; exit "${2:-1}"; }
-api=${PAYPAL_API:-https://api-m.paypal.com}
 door=${PAYPAL_BASHY:-bashy}
 home=${BASHY_HOME:-$HOME/.bashy}
-usage='Usage: bashy paypal payout --to EMAIL --amount N [--currency USD] [--note TEXT] [--ref STORY] [--dry-run] | status PAYOUT_BATCH_ID. Run bashy skill show paypal.'
-need_token() {
-    [ -n "${PAYPAL_CLIENT_ID:-}" ] && [ -n "${PAYPAL_CLIENT_SECRET:-}" ] || fail 'No PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET. Store the owner'"'"'s REST app credentials with bashy secret set paypal/client-id and bashy secret set paypal/secret, then run bashy secret exec paypal/client-id=PAYPAL_CLIENT_ID paypal/secret=PAYPAL_CLIENT_SECRET -- bashy paypal ... Preview a payout without them with --dry-run.' 2
+usage='Usage: bashy paypal payout --sandbox|--real-money --to EMAIL --amount N [--currency USD] [--note TEXT] [--ref STORY] [--member EMAIL] [--dry-run] | status PAYOUT_BATCH_ID --sandbox|--real-money. Run bashy skill show paypal.'
+# say STATUS [FIELDS]: the one JSON line of an answer.
+say() { printf '{"schema":"bashy-paypal-v1","status":"%s","environment":"%s"%s}\n' "$1" "$environment" "${2:-}"; }
+no_sign_in() {
+    vault=paypal/; [ "$environment" = real-money ] || vault=paypal/sandbox-
+    printf 'paypal: %s Store the REST app id and secret of the %s account with bashy secret set %sclient-id and bashy secret set %ssecret, then run bashy secret exec %sclient-id=PAYPAL_CLIENT_ID %ssecret=PAYPAL_CLIENT_SECRET -- bashy paypal ... Preview a payout without them with --dry-run.\n' "$1" "$environment" "$vault" "$vault" "$vault" "$vault" >&2
 }
+have_token() { [ -n "${PAYPAL_CLIENT_ID:-}" ] && [ -n "${PAYPAL_CLIENT_SECRET:-}" ]; }
 [ "$#" -gt 0 ] || fail "$usage" 2
 case "$1" in
     -h|--help|help|--skill)
@@ -265,15 +327,17 @@ case "$1" in
         exit 0 ;;
 esac
 verb=$1; shift
-dry= to= amount= currency=USD note= ref= payment_key= pos=
+dry= sandbox= real= to= amount= currency=USD note= ref= member= payment_key= pos=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) dry=1; shift ;;
+        --sandbox) sandbox=1; shift ;;
+        --real-money) real=1; shift ;;
         --json) shift ;;
-        --to|--amount|--currency|--note|--ref|--payment-key)
+        --to|--amount|--currency|--note|--ref|--member|--payment-key)
             [ "$#" -ge 2 ] || fail "Give $1 a value. $usage" 2
             case "$1" in
-                --to) to=$2 ;; --amount) amount=$2 ;; --currency) currency=$2 ;; --note) note=$2 ;; --ref) ref=$2 ;; --payment-key) payment_key=$2 ;;
+                --to) to=$2 ;; --amount) amount=$2 ;; --currency) currency=$2 ;; --note) note=$2 ;; --ref) ref=$2 ;; --member) member=$2 ;; --payment-key) payment_key=$2 ;;
             esac
             shift 2 ;;
         -*) fail "Unknown flag $1. $usage" 2 ;;
@@ -281,29 +345,42 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 set -- $pos
-case "$verb" in
-    status)
-        [ "$#" -eq 1 ] || fail 'Give the batch id: bashy paypal status PAYOUT_BATCH_ID.' 2
-        batch=$1
-        need_token
-        out := go.Status(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, batch)
-        [ "$?" -eq 0 ] || fail "Could not read payout $batch (see above). Check the credentials and PAYPAL_API." 1
-        printf '{"schema":"bashy-paypal-v1","status":"ok","verb":"status","result":%s}\n' "$out"
-        exit 0
-        ;;
-    payout) ;;
-    *) fail "Unknown verb $verb. $usage" 2 ;;
+case "$verb" in payout|status) ;; *) fail "Unknown verb $verb. $usage" 2 ;; esac
+case "$sandbox$real" in
+    1) ;;
+    *) fail "Choose one: --sandbox (PayPal's test site, no real money) or --real-money (your live account)." 2 ;;
 esac
-req := go.Payout(to, amount, currency, note, ref, payment_key)
+environment=sandbox; [ -z "$real" ] || environment=real-money
+override=${PAYPAL_API:-}
+api := go.Base(environment, override)
+[ "$?" -eq 0 ] && [ -n "$api" ] || fail "PAYPAL_API does not fit --$environment (see above)." 2
+if [ "$verb" = status ]; then
+    [ "$#" -eq 1 ] || fail 'Give the batch id: bashy paypal status PAYOUT_BATCH_ID --sandbox|--real-money.' 2
+    batch=$1
+    have_token || { no_sign_in 'No PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET.'; exit 2; }
+    out := go.Status(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, batch)
+    [ "$?" -eq 0 ] || fail "Could not read payout $batch (see above). Check the credentials and that the payout was made with --$environment." 1
+    say ok ",\"verb\":\"status\",\"result\":$out"
+    exit 0
+fi
+req := go.Payout(environment, to, amount, currency, note, ref, member, payment_key)
 [ "$?" -eq 0 ] && [ -n "$req" ] || fail "The payout is not valid (see above). $usage" 2
 digest := go.Field(req, "digest")
+plain := go.Field(req, "plain")
 rtitle := go.Field(req, "title")
 key="paypal-${digest:0:32}"
 if [ -n "$dry" ]; then
-    printf '{"schema":"bashy-paypal-v1","status":"dry-run","approval_key":"%s","request":%s}\n' "$key" "$req"
+    say dry-run ",\"approval_key\":\"$key\",\"request\":$req"
     exit 0
 fi
 receipt="$home/paypal/sent/$digest.json"
+if [ -f "$receipt" ]; then
+    say already-sent ",\"approval_key\":\"$key\",\"result\":$(cat "$receipt")"
+    exit 0
+fi
+if [ -f "$home/paypal/sent/$plain.json" ]; then
+    fail "An earlier receipt for the same payout does not say sandbox or real money: $home/paypal/sent/$plain.json. Check the item on PayPal, then move that file away and rerun." 1
+fi
 view=$("$door" approve show "key:$key" --json 2>/dev/null) || view=
 if [ -z "$view" ]; then
     "$door" approve request --json --kind decision --risk money --title "$rtitle" --key "$key" \
@@ -315,17 +392,18 @@ state := go.Gate(view, key, rtitle, digest)
 [ "$?" -eq 0 ] || fail "The approval does not match this request. Run bashy approve show key:$key, then bashy approve forget key:$key and rerun." 1
 case "$state" in
     pending)
-        printf '{"schema":"bashy-paypal-v1","status":"pending","approval_key":"%s"}\n' "$key"
+        say pending ",\"approval_key\":\"$key\""
         printf 'paypal: waiting for the owner to approve key:%s (bashy approve show key:%s); rerun this same command after it is allowed.\n' "$key" "$key" >&2
         exit 6 ;;
-    deny) fail "The owner declined: nothing was sent. Run bashy approve show key:$key." 1 ;;
+    allow) ;;
+    *)
+        say not-sent ",\"reason\":\"declined\",\"approval_key\":\"$key\""
+        fail "The owner declined: nothing was sent. Run bashy approve show key:$key." 1 ;;
 esac
-if [ -f "$receipt" ]; then
-    printf '{"schema":"bashy-paypal-v1","status":"already-sent","approval_key":"%s","result":%s}\n' "$key" "$(cat "$receipt")"
-    exit 0
-fi
-need_token
+have_token || { say not-sent ',"reason":"no sign-in"'; no_sign_in 'Nothing was sent: no PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET.'; exit 2; }
+signed_in := go.SignIn(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET)
+[ "$signed_in" = ok ] || { say not-sent ',"reason":"sign-in refused"'; no_sign_in "Nothing was sent: PayPal did not accept the $environment sign-in (see above)."; exit 2; }
 out := go.Send(api, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, req)
-[ "$?" -eq 0 ] || fail "PayPal refused the request (see above); nothing is recorded as sent. Fix it and rerun the same command." 1
+[ "$?" -eq 0 ] || fail "PayPal refused the request (see above); nothing is recorded as sent. Check the item on PayPal, then rerun the same command." 1
 mkdir -p "$home/paypal/sent" && printf '%s\n' "$out" > "$receipt" || fail "Sent, but the receipt was not written to $receipt; do not rerun before checking the item on PayPal." 1
-printf '{"schema":"bashy-paypal-v1","status":"sent","approval_key":"%s","result":%s}\n' "$key" "$out"
+say sent ",\"approval_key\":\"$key\",\"result\":$out"

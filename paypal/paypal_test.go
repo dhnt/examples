@@ -5,7 +5,9 @@ package paypal
 // the owner; no real account, no real money.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,13 +151,15 @@ func (f *fakePayPal) count() int {
 }
 
 type rig struct {
-	t     *testing.T
-	site  *fakePayPal
-	srv   *httptest.Server
-	home  string
-	appr  string
-	door  string
-	noTok bool
+	t      *testing.T
+	site   *fakePayPal
+	srv    *httptest.Server
+	home   string
+	appr   string
+	api    string // PAYPAL_API; the fake when empty
+	door   string
+	noTok  bool
+	badTok bool
 }
 
 func newRig(t *testing.T) *rig {
@@ -174,9 +178,15 @@ func (r *rig) run(args ...string) (map[string]any, string, int) {
 	r.t.Helper()
 	c := exec.Command(bashyBin(r.t), append([]string{"--bashsharp", filepath.Join(here(r.t), "paypal.bsh")}, args...)...)
 	c.Dir = here(r.t)
+	api := r.api
+	if api == "" {
+		api = r.srv.URL
+	}
 	c.Env = append(goEnv(r.t), "PATH="+os.Getenv("PATH"), "HOME="+r.home, "BASHY_HOME="+filepath.Join(r.home, ".bashy"),
-		"BASHY_HINTS=off", "BASHY_ADAPTER_CACHE="+filepath.Join(r.home, "adapters"), "PAYPAL_API="+r.srv.URL, "PAYPAL_BASHY="+r.door, "FAKE_APPROVE="+r.appr)
-	if !r.noTok {
+		"BASHY_HINTS=off", "BASHY_ADAPTER_CACHE="+filepath.Join(r.home, "adapters"), "PAYPAL_API="+api, "PAYPAL_BASHY="+r.door, "FAKE_APPROVE="+r.appr)
+	if r.badTok {
+		c.Env = append(c.Env, "PAYPAL_CLIENT_ID=owner-app", "PAYPAL_CLIENT_SECRET=other")
+	} else if !r.noTok {
 		c.Env = append(c.Env, "PAYPAL_CLIENT_ID=owner-app", "PAYPAL_CLIENT_SECRET=owner-secret")
 	}
 	var stderr strings.Builder
@@ -224,7 +234,7 @@ func (r *rig) approveCalls() string {
 
 func TestPayPalPayoutNeedsApprovalAndIsIdempotent(t *testing.T) {
 	r := newRig(t)
-	pay := []string{"payout", "--to", "pat@example.test", "--amount", "300", "--ref", "story 4a2ed86c"}
+	pay := []string{"payout", "--real-money", "--to", "pat@example.test", "--amount", "300", "--ref", "story 4a2ed86c"}
 
 	doc, _, code := r.run(append(pay, "--dry-run")...)
 	if code != 0 || doc["status"] != "dry-run" || r.approveCalls() != "" || r.site.count() != 0 {
@@ -242,12 +252,12 @@ func TestPayPalPayoutNeedsApprovalAndIsIdempotent(t *testing.T) {
 	}
 
 	// Declined: nothing paid.
-	other := []string{"payout", "--to", "sam@example.test", "--amount", "50"}
+	other := []string{"payout", "--real-money", "--to", "sam@example.test", "--amount", "50"}
 	doc, _, _ = r.run(other...)
 	okey, _ := doc["approval_key"].(string)
 	r.decide(okey, "deny", "")
-	if _, stderr, code := r.run(other...); code != 1 || !strings.Contains(stderr, "declined") || r.site.count() != 0 {
-		t.Fatalf("declined payout: %d %s payouts=%d", code, stderr, r.site.count())
+	if doc, stderr, code := r.run(other...); code != 1 || doc["status"] != "not-sent" || !strings.Contains(stderr, "declined") || r.site.count() != 0 {
+		t.Fatalf("declined payout: %d %v %s payouts=%d", code, doc, stderr, r.site.count())
 	}
 
 	// Allowed: paid once; a rerun prints the receipt.
@@ -273,7 +283,7 @@ func TestPayPalPayoutNeedsApprovalAndIsIdempotent(t *testing.T) {
 
 	// Status is a read: no approval.
 	before := r.approveCalls()
-	doc, _, code = r.run("status", "BATCH-1")
+	doc, _, code = r.run("status", "BATCH-1", "--real-money")
 	if code != 0 || doc["status"] != "ok" || r.approveCalls() != before {
 		t.Fatalf("status: %d %v", code, doc)
 	}
@@ -284,11 +294,107 @@ func TestContractBatchKey(t *testing.T) {
 	key := strings.Repeat("a", 64)
 	prev := ""
 	for _, amount := range []string{"1", "2"} {
-		doc, se, c := r.run("payout", "--to", "worker@example.test", "--amount", amount, "--payment-key", key, "--dry-run")
+		doc, se, c := r.run("payout", "--real-money", "--to", "worker@example.test", "--amount", amount, "--payment-key", key, "--dry-run")
 		b, _ := json.Marshal(doc)
 		if c != 0 || !strings.Contains(string(b), `"sender_batch_id":"`+key[:30]+`"`) || doc["approval_key"] == prev {
 			t.Fatalf("%s %s", b, se)
 		}
 		prev = doc["approval_key"].(string)
+	}
+}
+
+// The caller always says sandbox or real money. The choice is part of the
+// approval and of the receipt, so one never stands for the other.
+func TestSandboxAndRealMoneyAreSeparate(t *testing.T) {
+	r := newRig(t)
+	pay := []string{"payout", "--to", "pat@example.test", "--amount", "10", "--ref", "story 1", "--payment-key", strings.Repeat("a", 64)}
+	for _, args := range [][]string{pay, append(pay[:len(pay):len(pay)], "--sandbox", "--real-money"), {"status", "BATCH-1"}} {
+		if doc, stderr, code := r.run(args...); code != 2 || doc != nil || !strings.Contains(stderr, "--sandbox") || !strings.Contains(stderr, "--real-money") {
+			t.Fatalf("no clear choice %v: %d %v %s", args, code, doc, stderr)
+		}
+	}
+	keys := map[string]string{}
+	for flag, want := range map[string][2]string{"--sandbox": {"sandbox", "SANDBOX TEST, no real money: "}, "--real-money": {"real-money", "REAL MONEY: "}} {
+		doc, stderr, code := r.run(append(pay[:len(pay):len(pay)], flag)...)
+		key, _ := doc["approval_key"].(string)
+		if code != 6 || doc["environment"] != want[0] || key == "" {
+			t.Fatalf("%s: %d %v %s", flag, code, doc, stderr)
+		}
+		view, _ := os.ReadFile(filepath.Join(r.appr, key+".json"))
+		if !strings.Contains(string(view), want[1]+"Pay 10.00 USD to pat@example.test") {
+			t.Fatalf("%s approval title: %s", flag, view)
+		}
+		keys[flag] = key
+	}
+	if keys["--sandbox"] == keys["--real-money"] {
+		t.Fatal("one approval serves both")
+	}
+	r.decide(keys["--sandbox"], "allow", "yes")
+	if doc, stderr, code := r.run(append(pay[:len(pay):len(pay)], "--sandbox")...); code != 0 || doc["status"] != "sent" || doc["environment"] != "sandbox" {
+		t.Fatalf("sandbox: %d %v %s", code, doc, stderr)
+	}
+	if doc, _, code := r.run(append(pay[:len(pay):len(pay)], "--real-money")...); code != 6 || doc["status"] != "pending" {
+		t.Fatalf("a sandbox receipt answered for real money: %d %v", code, doc)
+	}
+}
+
+// PAYPAL_API cannot turn one choice into the other.
+func TestAddressMatchesChoice(t *testing.T) {
+	r := newRig(t)
+	for flag, api := range map[string]string{"--sandbox": "https://api-m.paypal.com", "--real-money": "https://api-m.sandbox.paypal.com"} {
+		r.api = api
+		if doc, stderr, code := r.run("payout", "--to", "pat@example.test", "--amount", "10", flag); code != 2 || doc != nil || !strings.Contains(stderr, "PAYPAL_API") || r.approveCalls() != "" {
+			t.Fatalf("%s with %s: %d %v %s", flag, api, code, doc, stderr)
+		}
+	}
+}
+
+// Without a working sign-in nothing can have been sent, and the answer says so.
+func TestMissingSignInSendsNothing(t *testing.T) {
+	r := newRig(t)
+	pay := []string{"payout", "--sandbox", "--to", "pat@example.test", "--amount", "10"}
+	doc, _, _ := r.run(pay...)
+	key, _ := doc["approval_key"].(string)
+	r.decide(key, "allow", "yes")
+	r.noTok = true
+	if doc, stderr, code := r.run(pay...); code == 0 || doc["status"] != "not-sent" || !strings.Contains(stderr, "PAYPAL_CLIENT_ID") || r.site.count() != 0 {
+		t.Fatalf("missing sign-in: %d %v %s", code, doc, stderr)
+	}
+	r.noTok, r.badTok = false, true
+	if doc, stderr, code := r.run(pay...); code == 0 || doc["status"] != "not-sent" || !strings.Contains(stderr, "sandbox") || r.site.count() != 0 {
+		t.Fatalf("wrong sign-in: %d %v %s", code, doc, stderr)
+	}
+	r.badTok = false
+	if doc, stderr, code := r.run(pay...); code != 0 || doc["status"] != "sent" || r.site.count() != 1 {
+		t.Fatalf("after the sign-in: %d %v %s", code, doc, stderr)
+	}
+}
+
+// A payee address that is not the contractor's own is named to the owner.
+func TestDifferentAddressIsInTheApproval(t *testing.T) {
+	r := newRig(t)
+	pay := []string{"payout", "--real-money", "--to", "shop@example.test", "--amount", "10"}
+	plain, _, _ := r.run(pay...)
+	doc, stderr, code := r.run(append(pay, "--member", "pat@example.test")...)
+	key, _ := doc["approval_key"].(string)
+	view, _ := os.ReadFile(filepath.Join(r.appr, key+".json"))
+	if code != 6 || key == plain["approval_key"] || !strings.Contains(string(view), "shop@example.test") || !strings.Contains(string(view), "differs from the contractor's address pat@example.test") {
+		t.Fatalf("%d %s %s", code, stderr, view)
+	}
+}
+
+// A receipt from before the choice existed does not say what it was.
+func TestReceiptWithoutChoiceStops(t *testing.T) {
+	r := newRig(t)
+	sent := filepath.Join(r.home, ".bashy", "paypal", "sent")
+	if err := os.MkdirAll(sent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := json.Marshal([]any{"pat@example.test", "10.00", "USD", "", ""})
+	if err := os.WriteFile(filepath.Join(sent, fmt.Sprintf("%x.json", sha256.Sum256(seed))), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if doc, stderr, code := r.run("payout", "--real-money", "--to", "pat@example.test", "--amount", "10"); code != 1 || doc != nil || !strings.Contains(stderr, "earlier receipt") || r.approveCalls() != "" {
+		t.Fatalf("%d %v %s", code, doc, stderr)
 	}
 }
