@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -232,6 +233,17 @@ func (s *shop) today(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows := []todayRow{}
+	app := os.Getenv("STOREFRONT_APP")
+	if app == "" {
+		app = "storefront"
+		if s.catalog.GarageSale {
+			app = "garage-sale"
+		}
+	}
+	suffix := ""
+	if app != "storefront" {
+		suffix = " --app " + app
+	}
 	if res.can("orders", 'r') {
 		open, visits, reserved, paymentAlerts, secondPayments, day := 0, 0, 0, 0, 0, time.Now().Format(time.DateOnly)
 		for _, o := range s.records.Orders {
@@ -255,13 +267,13 @@ func (s *shop) today(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows = append(rows,
-			todayRow{ID: "orders", Title: plural(open, "open order", "open orders"), Count: open, Next: "bashy storefront orders"},
-			todayRow{ID: "bookings", Title: plural(visits, "upcoming visit", "upcoming visits"), Count: visits, Next: "bashy storefront bookings"})
+			todayRow{ID: "orders", Title: plural(open, "open order", "open orders"), Count: open, Next: "bashy storefront orders" + suffix},
+			todayRow{ID: "bookings", Title: plural(visits, "upcoming visit", "upcoming visits"), Count: visits, Next: "bashy storefront bookings" + suffix})
 		if res.Name == "owner" && secondPayments > 0 {
-			rows = append(rows, todayRow{ID: "second-payments", Title: plural(secondPayments, "second payment needs review", "second payments need review"), Count: secondPayments, Next: "bashy storefront orders"})
+			rows = append(rows, todayRow{ID: "second-payments", Title: plural(secondPayments, "second payment needs review", "second payments need review"), Count: secondPayments, Next: "bashy storefront orders" + suffix})
 		}
 		if res.Name == "owner" && paymentAlerts > 0 {
-			rows = append(rows, todayRow{ID: "payments", Title: plural(paymentAlerts, "payment needs review", "payments need review"), Count: paymentAlerts, Next: "bashy storefront orders"})
+			rows = append(rows, todayRow{ID: "payments", Title: plural(paymentAlerts, "payment needs review", "payments need review"), Count: paymentAlerts, Next: "bashy storefront orders" + suffix})
 		}
 		if res.Name == "owner" && s.catalog.GarageSale {
 			rows[0].Title = plural(reserved, "item reserved and waiting", "items reserved and waiting")
@@ -277,9 +289,9 @@ func (s *shop) today(w http.ResponseWriter, r *http.Request) {
 				stocked++
 			}
 		}
-		rows = append(rows, todayRow{ID: "catalog", Title: plural(stocked, "item in stock", "items in stock"), Count: stocked, Next: "bashy storefront catalog"})
+		rows = append(rows, todayRow{ID: "catalog", Title: plural(stocked, "item in stock", "items in stock"), Count: stocked, Next: "bashy storefront catalog" + suffix})
 	}
-	pickupJSON(w, http.StatusOK, map[string]any{"schema": "dhnt.today.app/v1", "app": "storefront", "facet": res.Name, "rows": rows})
+	pickupJSON(w, http.StatusOK, map[string]any{"schema": "dhnt.today.app/v1", "app": app, "facet": res.Name, "rows": rows})
 }
 
 func plural(n int, one, many string) string {

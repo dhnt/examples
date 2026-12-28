@@ -496,15 +496,35 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 		return r, e
 	}
 	marker := filepath.Join(dir, "refund-"+r.Payment)
-	if len(rows) == 0 && !send {
-		if _, err := os.Stat(marker); !os.IsNotExist(err) {
-			return r, unknown
-		}
-	}
-	if len(rows) == 0 && send {
+	if len(rows) == 0 {
 		d := digest([]any{"refund", s, r.Payment})
-		if e = mark(marker, d); e != nil {
-			return r, e
+		saved, err := os.ReadFile(marker)
+		var key string
+		switch {
+		case os.IsNotExist(err) && !send:
+			return r, nil
+		case os.IsNotExist(err):
+			key = digest(rand.Text())
+			if e = mark(marker, d+"\n"+key); e != nil {
+				return r, e
+			}
+		case err == nil && send:
+			// Retry only inside Stripe's guaranteed cache window. Older journals
+			// used the request digest itself as the idempotency key.
+			info, statErr := os.Stat(marker)
+			if statErr != nil || time.Since(info.ModTime()) >= 23*time.Hour {
+				return r, unknown
+			}
+			request, attempt, hasAttempt := strings.Cut(string(saved), "\n")
+			if request != d || hasAttempt && (len(attempt) != len(d) || !identifier.MatchString(attempt)) {
+				return r, unknown
+			}
+			key = d
+			if hasAttempt {
+				key = attempt
+			}
+		default:
+			return r, unknown
 		}
 		q.Del("limit")
 		q.Del("starting_after")
@@ -512,10 +532,15 @@ func (a api) refunds(s sale, r result, send bool, dir string) (result, error) {
 		q.Set("metadata[request]", d)
 		q.Set("metadata[shop]", s.Shop)
 		var refund object
-		if e = a.request("refunds", q, d, &refund); e != nil {
+		if e = a.request("refunds", q, key, &refund); e != nil {
 			var code stripeError
-			if errors.As(e, &code) && code != 408 && code != 409 && os.Remove(marker) != nil {
-				return r, unknown
+			if errors.As(e, &code) {
+				if code == 408 || code == 409 {
+					return r, fmt.Errorf("Stripe HTTP %d: %w", code, unknown)
+				}
+				if os.Remove(marker) != nil {
+					return r, unknown
+				}
 			}
 			return r, e
 		}

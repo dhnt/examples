@@ -144,6 +144,13 @@ func publicPaymentError(message string) bool {
 	return false
 }
 
+const paymentLinkError = "Payment links must be HTTPS URLs without a username or password."
+
+func validPaymentLink(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "\\ \t\r\n")
+}
+
 func (s *shop) configurePayments() error {
 	raw, mode := os.Getenv("STOREFRONT_PAYMENT_OPTIONS"), os.Getenv("STOREFRONT_STRIPE")
 	if raw == "" && mode == "" && len(s.catalog.PaymentOptions) == 0 {
@@ -156,10 +163,15 @@ func (s *shop) configurePayments() error {
 	if os.Getenv("PAYMENT_KEY") != "" {
 		return errors.New("keep the Stripe credential in the vault, outside the store")
 	}
+	for _, option := range s.catalog.PaymentOptions {
+		if option.Link != "" && !validPaymentLink(option.Link) {
+			return errors.New("catalog.json payment_options: " + paymentLinkError)
+		}
+	}
 	p := &paymentSettings{options: s.catalog.PaymentOptions, stripe: mode, hold: 24 * time.Hour, busy: map[string]bool{}}
 	if raw != "" {
 		if err := runPayment("", "", &p.options, "options", raw); err != nil {
-			return errors.New("check STOREFRONT_PAYMENT_OPTIONS and register payment-options")
+			return errors.New("Check STOREFRONT_PAYMENT_OPTIONS and register payment-options. " + paymentLinkError)
 		}
 	}
 	if len(p.options) == 0 && mode == "" {
@@ -288,8 +300,7 @@ func (s *shop) stripe(o order, action, shopID string) (paymentReply, error) {
 		}
 	case "active":
 		if p.Reference == "" && verb != "deactivate" && reply.Option != nil && reply.Option.Kind == "stripe" {
-			u, e := url.Parse(reply.Option.Link)
-			if e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil {
+			if validPaymentLink(reply.Option.Link) {
 				return reply, nil
 			}
 		}
@@ -391,6 +402,9 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 		if p.Reference != "owner" && current.Payment.Reference == "owner" {
 			return buyerReceipt{pickupReceipt: current.Receipt, MessageForBuyer: "Paid"}, nil
 		}
+		if current.Receipt.Status == "closed" {
+			r.Status = "closed"
+		}
 		if err == nil && action == "check" && r.Status == "open" && time.Now().After(p.Expires) && reply.Payment == "" {
 			return s.settle(id, "expired")
 		}
@@ -403,7 +417,7 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 	if (r.Status == "refund_pending" || r.Status == "refunded") && reply.Status == "paid" {
 		err = errors.New("refund missing")
 	}
-	if p.Reference == "owner" && reply.Payment != "" {
+	if p.Reference == "owner" && reply.Payment != "" && reply.Status != "refunded" {
 		err = errors.New(secondPaymentWarning)
 	}
 	if action != "confirm" {
@@ -428,15 +442,15 @@ func (s *shop) settle(id, action string) (buyerReceipt, error) {
 			p.Started = true
 		}
 		view.MessageForBuyer = "Payment needs the shop’s attention."
+	case p.Reference == "owner" && action == "check":
+		p.Started = false
+		view.MessageForBuyer = "Paid"
 	case reply.Status == "paid" || reply.Status == "refunded" || reply.Status == "refund_pending":
 		p.Reference = reply.Payment
 		if r.Status != "closed" || reply.Status != "paid" {
 			r.Status = reply.Status
 		}
 		view.MessageForBuyer = map[string]string{"paid": "Paid", "refunded": "Refunded", "refund_pending": "Refund pending"}[reply.Status]
-	case p.Reference == "owner" && action == "check":
-		p.Started = false
-		view.MessageForBuyer = "Paid"
 	case action == "confirm":
 		if p.Stripe != "" && (p.Started || s.pay.busy[id]) {
 			p.Started = true

@@ -79,12 +79,13 @@ jq_bashy -es --arg place "$place" '
    (has("photos")|not) or (.photos|type=="array" and all(.[];
      plain and test("^[\\p{L}\\p{N}_ ()-]+\\.(?i:jpe?g|png)$")));
  def phone($field):
-   (if $field=="link" then
-      split("?") | .[0] |= (split("/") | map(if test("^[0-9]+$") then "ID" else . end) | join("/")) | join("?")
+   ($field=="link" and test("^https://wa[.]me/[+]?[0-9]{7,}(?:[/?]|$)";"i")) or
+   ((if $field=="link" then
+      sub("^(?<prefix>https://(?:www[.])?facebook[.]com/marketplace/item/)[0-9]+(?<tail>[/?]|$)";"\(.prefix)ID\(.tail)";"i")
       | gsub("\\b[0-9]{8}\\b";"ID")
     else . end)
    | gsub("\\b(?:[12][0-9]{3}-(?:0[1-9]|1[012])-(?:0[1-9]|[12][0-9]|3[01])|(?:0?[1-9]|1[012])/(?:0?[1-9]|[12][0-9]|3[01])/[12][0-9]{3}|(?:0?[1-9]|[12][0-9]|3[01])\\.(?:0?[1-9]|1[012])\\.[12][0-9]{3})\\b";"DATE")
-   | test("(?:\\p{Nd}[\\s.*+()/–—‑‐·-]*){7}");
+   | test("(?:\\p{Nd}[\\s.*+()/–—‑‐·−‒_-]*){7}"));
  def address:
    test("\\b\\p{Nd}+[a-z]?\\s+(?:[\\p{L}\\p{N}_\\x27.-]+\\s+){1,5}(?:street|st|road|rd|avenue|ave|boulevard|blvd|drive|dr|lane|ln|way|court|ct|circle|cir|place|pl|terrace|ter|highway|hwy|parkway|pkwy|trail|trl|loop)\\b|\\p{L}+stra(?:ss|ß)e\\s+\\p{Nd}+";"i");
  def problem($field):

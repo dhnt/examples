@@ -71,6 +71,18 @@ func TestE11Shape(t *testing.T) {
 		}
 		cache = filepath.Join(base, "bashy", "bin")
 	}
+	adapterCache := os.Getenv("BASHY_ADAPTER_CACHE")
+	if adapterCache == "" {
+		base := os.Getenv("XDG_CACHE_HOME")
+		if base == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			base = filepath.Join(home, ".cache")
+		}
+		adapterCache = filepath.Join(base, "bashy", "adapters")
+	}
 	// Act as a local test owner with no inherited agent or account session.
 	env := []string{
 		"HOME=" + home, "USER=fixture-owner", "LOGNAME=fixture-owner",
@@ -78,10 +90,10 @@ func TestE11Shape(t *testing.T) {
 		"BASHY_APPS_DIR=" + filepath.Join(home, "apps"),
 		"BASHY_COORD_DIR=" + filepath.Join(home, "coord"),
 		"BASHY_PRINCIPAL=" + principal, "BASHY_BIN_CACHE=" + cache,
-		"BASHY_HINTS=off", "BASHY_OFFLINE=1", "BASHY_ADAPTER_INPROC=1",
+		"BASHY_ADAPTER_CACHE=" + adapterCache, "BASHY_HINTS=off", "BASHY_OFFLINE=1", "BASHY_ADAPTER_INPROC=1",
 		"GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
 	}
-	for _, name := range []string{"PATH", "LANG", "TMPDIR", "GOCACHE", "BASHY_ADAPTERS_ROOT", "BASHY_ADAPTER_CACHE"} {
+	for _, name := range []string{"PATH", "LANG", "TMPDIR", "GOCACHE", "BASHY_ADAPTERS_ROOT"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}

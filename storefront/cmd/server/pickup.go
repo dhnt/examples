@@ -267,8 +267,12 @@ func (s *shop) closeOrder(id string) int {
 		if order.Receipt == nil || order.Receipt.ID != id {
 			continue
 		}
-		if order.Payment != nil && (order.Payment.Warning != "" || order.Receipt.Status != "paid" && order.Receipt.Status != "closed" || s.pay != nil && s.pay.busy[id]) {
-			return http.StatusConflict
+		if p := order.Payment; p != nil {
+			cashWithSwappedKey := p.Reference == "owner" && p.Warning == linkAccountMismatch
+			if order.Receipt.Status != "paid" && order.Receipt.Status != "closed" ||
+				!cashWithSwappedKey && (p.Warning != "" || s.pay != nil && s.pay.busy[id]) {
+				return http.StatusConflict
+			}
 		}
 		receipt := *order.Receipt
 		receipt.Status = "closed"

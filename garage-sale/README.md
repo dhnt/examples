@@ -51,11 +51,13 @@ original refund before trying again.
 ## Make a posting sheet
 
 From this checkout's `garage-sale` folder, run one of these commands. Use your
-shop's public HTTPS address and choose a fresh folder for each sheet.
+shop's public HTTPS address and choose a fresh folder outside the checkout
+or under a git-ignored directory. Set `STOREFRONT_URL` to the running shop's
+address so the sheet uses current stock. Leave it unset for an unopened shop.
 
 ```sh
-POSTING_OWNER=true sh sheet.sh ../../my-sale facebook sale - https://example.org/sale ./sale-sheet
-POSTING_OWNER=true sh sheet.sh ../../my-sale nextdoor item lamp https://example.org/sale ./lamp-sheet
+POSTING_OWNER=true sh sheet.sh ../../my-sale facebook sale - https://example.org/sale ../../sale-sheet
+POSTING_OWNER=true sh sheet.sh ../../my-sale nextdoor item lamp https://example.org/sale ../../lamp-sheet
 ```
 
 You can make both kinds of sheet for either site. Open `sheet.html` in the

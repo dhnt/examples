@@ -19,7 +19,7 @@ button { color: white; background: #245945; border: 1px solid #245945; border-ra
 table { border-collapse: collapse; text-align: left; }
 th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align: top; }
 </style>
-<nav aria-label="Storefront"><a href="./">Catalog</a><a href="book">Book a visit</a><a href="staff">Staff</a></nav>
+<nav aria-label="Shop navigation"><a href="./">Catalog</a><a href="book">Book a visit</a><a href="staff">Staff</a></nav>
 {{end}}
 {{define "hours"}}
 <h2>Opening hours</h2>
@@ -57,7 +57,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{template "hours" .Hours}}
 </main>
 </html>{{end}}
-{{define "book"}}{{template "head"}}
+{{define "book"}}{{template "head" .Title}}
 <main>
 <h1>Book a visit</h1>
 <form method="post">
@@ -65,7 +65,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 {{template "contact"}}
 <button>Book visit</button>
 </form>
-{{template "hours" .}}
+{{template "hours" .Hours}}
 </main>
 </html>{{end}}
 {{define "confirmation"}}{{template "head"}}
@@ -98,7 +98,7 @@ th, td { border-bottom: 1px solid #b4c0b5; padding: .4rem .65rem; vertical-align
 <a href="./">Back to the catalog</a>
 </main>
 </html>{{end}}
-{{define "staff"}}{{template "head"}}
+{{define "staff"}}{{template "head" .Title}}
 <main>
 <h1>Staff</h1>
 <h2>Pickup orders</h2>

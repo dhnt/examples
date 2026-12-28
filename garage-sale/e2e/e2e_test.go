@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"hash/crc32"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -234,6 +235,10 @@ func TestE01Open(t *testing.T) {
 	_, agent := x.do("", "GET", "/llms.txt", nil)
 	x.want(has(h, "Desk lamp", "Blue vase", "Set of books") && has(j, "Desk lamp", "Blue vase", "Set of books"), "three sample items on page and agent document")
 	x.want(has(h, "Oak Street Sale") && has(j, "Oak Street Sale") && has(agent, "Oak Street Sale"), "name on page and agent documents")
+	for _, path := range []string{"/book", "/staff"} {
+		_, page := x.do("owner", "GET", path, nil)
+		x.want(has(page, "<title>Oak Street Sale</title>"), "shop title on "+path)
+	}
 	var catalog struct{ Items []struct{ Photo string } }
 	if err := json.Unmarshal([]byte(j), &catalog); err != nil || len(catalog.Items) != 3 {
 		t.Fatal("catalog photos", err)
@@ -241,13 +246,13 @@ func TestE01Open(t *testing.T) {
 	for _, item := range catalog.Items {
 		x.want(item.Photo != "" && has(h, item.Photo), "item photo on page and in catalog")
 		code, photo := x.do("", "GET", "/"+item.Photo, nil)
-		_, err := png.Decode(strings.NewReader(photo))
+		_, err := jpeg.Decode(strings.NewReader(photo))
 		x.want(code == 200 && err == nil && !has(photo, "private coordinates") && !has(photo, "eXIf"), "photo is readable and stripped of location", code, err)
 	}
 	_, receipt := x.do("", "POST", "/order", x.form("A", "lamp", "1"))
 	x.want(has(receipt, "Oak Street Sale", "Pay at pickup", "PayPal", "09:00", "pickup spot"), "default payment and pickup details on receipt")
 	_, today = x.do("owner", "GET", "/today.json", nil)
-	x.want(has(today, "1 item reserved and waiting") && !has(today, "Choose a name"), "Today shows the waiting reservation")
+	x.want(has(today, "1 item reserved and waiting", `"app":"garage-sale"`, "orders --app garage-sale") && !has(today, "Choose a name"), "Today shows the waiting reservation")
 }
 
 func TestE02Cash(t *testing.T) {
@@ -506,6 +511,49 @@ func TestE13Sheets(t *testing.T) {
 	}
 }
 
+func TestSheetUsesAvailableStock(t *testing.T) {
+	runnerPath := os.Getenv("PATH")
+	d := saleSource(t)
+	path := filepath.Join(d, "cmd/server/catalog.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = bytes.Replace(b, []byte(`"stock":1, "photo":"lamp.png"`), []byte(`"stock":0, "photo":"lamp.png"`), 1)
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	x := open(t, opt{source: d})
+	x.do("", "POST", "/order", x.form("A", "vase", "1"))
+	t.Setenv("STOREFRONT_URL", x.base)
+	t.Setenv("POSTING_OWNER", "true")
+	makeSheet := func(kind, id, output string) ([]byte, error) {
+		cmd := exec.Command("sh", "../sheet.sh", d, "facebook", kind, id, "https://example.org/sale", output)
+		cmd.Env = append(os.Environ(), "PATH="+runnerPath)
+		return cmd.CombinedOutput()
+	}
+	folder := filepath.Join(t.TempDir(), "sheet")
+	if out, err := makeSheet("sale", "-", folder); err != nil {
+		t.Fatalf("sale sheet: %v %s", err, out)
+	}
+	page, err := os.ReadFile(filepath.Join(folder, "sheet.html"))
+	if err != nil || !has(string(page), "Set of books") || has(string(page), "Desk lamp") || has(string(page), "Blue vase") {
+		t.Fatalf("sale sheet should only include available books: %v", err)
+	}
+	for _, id := range []string{"lamp", "vase"} {
+		if out, err := makeSheet("item", id, filepath.Join(t.TempDir(), "sheet")); err == nil || !has(string(out), "in stock") {
+			t.Fatalf("unavailable item %s: %v %s", id, err, out)
+		}
+	}
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("fixture checkout: %v %s", err, out)
+	}
+	if out, err := makeSheet("sale", "-", filepath.Join(repo, "sheet")); err == nil || !has(string(out), "git-ignored") {
+		t.Fatalf("unignored output: %v %s", err, out)
+	}
+}
+
 func TestW1RefusedRefundRetry(t *testing.T) {
 	x, _, id := paid(t, "")
 	x.stripe.Lock()
@@ -547,16 +595,46 @@ func TestW2SwappedKeyCash(t *testing.T) {
 	x.stripe.Unlock()
 	c, b := x.pay("owner", x.orders()[0].ID, "confirm")
 	x.want(c == 303 && x.orders()[0].Status == "paid", "cash can be recorded when the key belongs to another account", c, strings.TrimSpace(b))
+	id := x.orders()[0].ID
+	x.pay("owner", id, "check")
+	_, page := x.do("owner", "GET", "/staff", nil)
+	c, b = x.do("owner", "POST", "/staff/orders/close", url.Values{"id": {id}, "token": {field(page, "token")}})
+	x.want(c == 303 && x.orders()[0].Status == "closed", "cash order can be closed with the swapped key", c, b)
+}
+
+func TestReturnedSecondPaymentAllowsPickup(t *testing.T) {
+	x := open(t, opt{catalog: one, options: manual, stripe: "fixture"})
+	x.do("", "POST", "/order", x.form("A", "lamp", "1"))
+	id := x.orders()[0].ID
+	x.stripe.Checkout("plink_1", false)
+	x.pay("owner", id, "confirm")
+	x.pay("owner", id, "check")
+	_, today := x.do("owner", "GET", "/today.json", nil)
+	x.want(has(today, "second payment"), "second payment is reported")
+	out, err := x.refund(id)
+	x.want(err == nil && has(out, "refunded"), "extra payment is returned", out)
+	x.pay("owner", id, "check")
+	_, today = x.do("owner", "GET", "/today.json", nil)
+	x.want(!has(today, "second payment"), "resolved notice disappears", today)
+	_, page := x.do("owner", "GET", "/staff", nil)
+	c, b := x.do("owner", "POST", "/staff/orders/close", url.Values{"id": {id}, "token": {field(page, "token")}})
+	x.want(c == 303, "cash order can be picked up after the refund", c, b)
 }
 func TestW3PhoneCheck(t *testing.T) {
 	x := &store{T: t}
-	for _, s := range []string{"555-123-4567", "555–123–4567", "555—123—4567", "555‑123‑4567", "555·123·4567"} {
+	for _, s := range []string{"555-123-4567", "555–123–4567", "555—123—4567", "555‑123‑4567", "555·123·4567", "555−123−4567", "555‒123‒4567", "555_123_4567"} {
 		_, _, e := sheet(t, "recipes/marketplace.json", "item", draft("Call "+s))
 		x.want(e != nil, "phone number is refused: "+s)
 	}
 	for _, s := range []string{"27.12.2026", "12/27/2026", "2026-12-27"} {
 		_, out, e := sheet(t, "recipes/marketplace.json", "item", draft("Pickup on "+s))
 		x.want(e == nil, "date is accepted: "+s, out)
+	}
+	for _, link := range []string{"https://wa.me/15551234567", "https://example.org/call/5551234567"} {
+		d := draft("Good")
+		d["link"] = link
+		_, _, err := sheet(t, "recipes/marketplace.json", "item", d)
+		x.want(err != nil, "phone link is refused: "+link)
 	}
 	for _, l := range []string{"https://www.facebook.com/marketplace/item/123456789012345", "https://example.org/items/12345678"} {
 		d := draft("Good")

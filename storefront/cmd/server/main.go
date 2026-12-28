@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"html/template"
 	"image"
-	_ "image/jpeg"
-	"image/png"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
 	"log"
@@ -245,7 +245,7 @@ func (s *shop) loadPhotos(source fs.FS) error {
 		if err != nil {
 			return fmt.Errorf("Photo for %s: %w", item.Name, err)
 		}
-		name := strconv.Itoa(i) + ".png"
+		name := strconv.Itoa(i) + ".jpg"
 		s.photos[name] = data
 		s.catalog.Items[i].Photo = "photos/" + name
 	}
@@ -262,7 +262,7 @@ func cleanPhoto(f fs.File) ([]byte, error) {
 	if err != nil || len(data) > maxPhoto {
 		return nil, errors.New("Could not read photo.")
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, kind, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || int64(cfg.Width)*int64(cfg.Height) > 24_000_000 {
 		return nil, errors.New("Choose a JPEG or PNG up to 24 megapixels.")
 	}
@@ -271,7 +271,8 @@ func cleanPhoto(f fs.File) ([]byte, error) {
 		return nil, err
 	}
 	var clean bytes.Buffer
-	err = png.Encode(&clean, pixels)
+	pixels = upright(pixels, orientation(data, kind))
+	err = jpeg.Encode(&clean, resizePhoto(pixels), &jpeg.Options{Quality: 85})
 	return clean.Bytes(), err
 }
 
@@ -283,7 +284,7 @@ func (s *shop) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Type", "image/jpeg")
 		w.Write(data)
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -321,7 +322,10 @@ func (s *shop) handler() http.Handler {
 	mux.HandleFunc("GET /catalog.json", s.publicCatalog)
 	mux.HandleFunc("GET /today.json", s.today)
 	mux.HandleFunc("GET /book", func(w http.ResponseWriter, r *http.Request) {
-		render(w, "book", s.catalog.Hours)
+		render(w, "book", struct {
+			Title string
+			Hours map[string]string
+		}{s.title(), s.catalog.Hours})
 	})
 	mux.HandleFunc("POST /book", s.book)
 	mux.HandleFunc("GET /staff", s.staff)
@@ -569,7 +573,8 @@ func (s *shop) staff(w http.ResponseWriter, r *http.Request) {
 		records
 		Owner, Manual bool
 		CloseToken    string
-	}{s.records, owner, manual, s.pickupCloseToken()})
+		Title         string
+	}{s.records, owner, manual, s.pickupCloseToken(), s.title()})
 }
 
 func main() {
@@ -579,11 +584,17 @@ func main() {
 	flag.Parse()
 	var source fs.FS = assets
 	if *dir != "" {
-		source = os.DirFS(filepath.Join(*dir, "cmd", "server"))
+		root, err := os.OpenRoot(filepath.Join(*dir, "cmd", "server"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer root.Close()
+		source = root.FS()
 	}
 	s, err := openShop(source, *data, os.Getenv("STOREFRONT_STAFF_PASSCODE"))
 	if err != nil {
-		log.Fatal(err)
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]string{"error": err.Error()})
+		os.Exit(1)
 	}
 	if s.pay != nil {
 		go func() {

@@ -19,6 +19,7 @@ type Stripe struct {
 	shipping                 map[string]bool
 	replies                  map[string]row
 	params                   map[string]string
+	refundRefusals           map[string]int
 	// Fault switches. Change under Lock when a request can be in flight.
 	Timeout, Lose, Refuse         string
 	Duplicate, Second, WrongTotal bool
@@ -28,7 +29,13 @@ type Stripe struct {
 }
 
 func (s *Stripe) Counts() (int, int) { s.Lock(); defer s.Unlock(); return len(s.links), len(s.refunds) }
-func (s *Stripe) Evict()             { s.Lock(); defer s.Unlock(); s.replies = nil; s.params = nil }
+func (s *Stripe) Evict() {
+	s.Lock()
+	defer s.Unlock()
+	s.replies = nil
+	s.params = nil
+	s.refundRefusals = nil
+}
 func (s *Stripe) link(id string) row {
 	for _, v := range s.links {
 		if v["id"] == id {
@@ -171,14 +178,6 @@ func (s *Stripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	if s.Refuse == path {
-		code := s.RefusalCode
-		if code == 0 {
-			code = 400
-		}
-		w.WriteHeader(code)
-		return
-	}
 	if s.replies == nil {
 		s.replies = map[string]row{}
 		s.params = map[string]string{}
@@ -189,6 +188,28 @@ func (s *Stripe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		json.NewEncoder(w).Encode(answer)
+		return
+	}
+	if code := s.refundRefusals[key]; code != 0 {
+		if s.params[key] != path+f.Encode() {
+			code = 400
+		}
+		w.WriteHeader(code)
+		return
+	}
+	if s.Refuse == path {
+		code := s.RefusalCode
+		if code == 0 {
+			code = 400
+		}
+		if path == "/v1/refunds" {
+			if s.refundRefusals == nil {
+				s.refundRefusals = map[string]int{}
+			}
+			s.refundRefusals[key] = code
+			s.params[key] = path + f.Encode()
+		}
+		w.WriteHeader(code)
 		return
 	}
 	answer := s.write(path, f)

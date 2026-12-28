@@ -253,6 +253,19 @@ exit 1
 	}
 }
 
+func TestCloseCashWithSwappedKeyDuringCheck(t *testing.T) {
+	s := manualShop(t)
+	request(s.handler(), "POST", "/order", browserOrder(), false)
+	o := s.records.Orders[0]
+	o.Receipt.Status = "paid"
+	o.Payment.Reference = "owner"
+	o.Payment.Warning = linkAccountMismatch
+	s.pay.busy[o.Receipt.ID] = true
+	if code := s.closeOrder(o.Receipt.ID); code != http.StatusOK || s.records.Orders[0].Receipt.Status != "closed" {
+		t.Fatalf("close paid cash order during Stripe check: status %d", code)
+	}
+}
+
 func TestCashWhileStripeCheckIsRunning(t *testing.T) {
 	s := manualShop(t)
 	h := s.handler()

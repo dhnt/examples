@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +34,72 @@ func request(h http.Handler, method, path string, values url.Values, staff bool)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w
+}
+
+func TestCatalogPaymentLinks(t *testing.T) {
+	facets, err := fs.ReadFile(testShop, "facets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{
+		"javascript:alert(1)", "data:text/html,pay", "http://example.test/pay",
+		"https://example.test@other.test/pay",
+	} {
+		source := fstest.MapFS{
+			"facets.json":  {Data: facets},
+			"catalog.json": {Data: []byte(fmt.Sprintf(`{"payment_options":[{"kind":"paypal","label":"Pay","link":%q}]}`, link))},
+		}
+		_, err := openShop(source, t.TempDir(), "")
+		if err == nil || !strings.Contains(err.Error(), "HTTPS URLs without a username or password") || strings.Contains(err.Error(), link) {
+			t.Fatalf("expected a safe catalog error, got %v", err)
+		}
+	}
+}
+
+func TestShopPhotoJPEG(t *testing.T) {
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewRGBA(image.Rect(0, 200, 3200, 1800)), nil); err != nil {
+		t.Fatal(err)
+	}
+	// EXIF orientation 6 rotates a landscape image to portrait.
+	exif := []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00private")
+	raw := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
+	raw = append(raw, original.Bytes()[2:]...)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "photos"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "photos", "phone.jpg"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.jpg")
+	if err := os.WriteFile(outside, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "photos", "outside.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	s := &shop{catalog: catalog{Items: []item{{Photo: "phone.jpg"}}}}
+	if err := s.loadPhotos(root.FS()); err != nil {
+		t.Fatal(err)
+	}
+	w := request(s.handler(), "GET", "/"+s.catalog.Items[0].Photo, nil, false)
+	im, err := jpeg.Decode(bytes.NewReader(w.Body.Bytes()))
+	if err != nil || w.Header().Get("Content-Type") != "image/jpeg" || bytes.Contains(w.Body.Bytes(), exif) {
+		t.Fatalf("expected a re-encoded JPEG, got %s and %v", w.Header().Get("Content-Type"), err)
+	}
+	if im.Bounds().Size() != image.Pt(800, 1600) {
+		t.Fatalf("photo dimensions %v", im.Bounds().Size())
+	}
+	s.catalog.Items[0].Photo = "outside.jpg"
+	if err := s.loadPhotos(root.FS()); err == nil {
+		t.Fatal("a photo outside the shop was accepted")
+	}
 }
 
 func TestPickupOrderAndStaffView(t *testing.T) {
