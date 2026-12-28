@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,14 +34,22 @@ case "$1 $2" in`, 1)
 
 func TestOrdinarySourceAndTestsArePlainAcrossLanguages(t *testing.T) {
 	plain := []string{"main.go", "tests/unit_test.go", "src/main.py", "lib/widget.ts", "cmd/main.sh", "pkg/x.rs", "internal/a.java", "app/main.jsx", "src/config.go", "src/clock.go", "pkg/workflow.go"}
-	marked := []string{".github/workflows/test.yml", "ci/test.yml", "Makefile", "package.json", "go.mod", "package-lock.json", "scripts/install.sh", "build.sh", ".env", "hooks/pre-commit", "LICENSE", "SECURITY.md"}
+	marked := []string{".github/workflows/test.yml", "ci/test.yml", "Makefile", "Jenkinsfile", "CMakeLists.txt", "tasks/release.sh", "package.json", "go.mod", "package-lock.json", "requirements.txt", "Gemfile", "uv.lock", "gradlew", "scripts/install.sh", "build.sh", ".env", "hooks/pre-commit", "LICENSE", "SECURITY.md"}
 	r := approvalRig(t)
 	var files []map[string]string
 	var tree []map[string]string
 	for _, p := range append(plain, marked...) {
-		files = append(files, map[string]string{"filename": p, "status": "modified"})
+		file := map[string]string{"filename": p, "status": "modified"}
+		if slices.Contains(marked, p) {
+			file["sha"] = strings.Repeat("f", 40)
+			file["patch"] = "@@ -1 +1 @@\n-old\n+new"
+		}
+		files = append(files, file)
 		tree = append(tree, map[string]string{"path": p, "mode": "100644", "type": "blob"})
 	}
+	files = append(files, map[string]string{"filename": "src/handler.elm", "status": "modified", "sha": strings.Repeat("f", 40), "patch": "@@ -1 +1 @@\n-old\n+new"})
+	tree = append(tree, map[string]string{"path": "src/handler.elm", "mode": "100644", "type": "blob"})
+	plain = append(plain, "src/handler.elm")
 	files = append(files, map[string]string{"filename": "src/payload.go", "status": "modified", "sha": strings.Repeat("e", 40)})
 	tree = append(tree, map[string]string{"path": "src/payload.go", "mode": "100644", "type": "blob"})
 	marked = append(marked, "src/payload.go")

@@ -260,9 +260,9 @@ func Comparison(base, head string) string {
 	return base + "..." + head
 }
 
-// plainContent covers ordinary source and test files, but excludes paths
-// that execute by convention or control builds, dependencies or permissions.
-func plainContent(name string) bool {
+// safePath excludes files that execute by convention or control builds,
+// dependencies or permissions. A textual diff admits any language.
+func safePath(name string) bool {
 	if strconv.QuoteToASCII(name) != "\""+name+"\"" {
 		return false
 	}
@@ -273,11 +273,18 @@ func plainContent(name string) bool {
 			return false
 		}
 		switch part {
-		case "ci", "bin", "vendor", "scripts", "tools", "config", "configs", "build", "testdata", "hooks", ".git", ".github":
+		case "ci", "bin", "vendor", "scripts", "tools", "config", "configs", "build", "testdata", "hooks", "tasks", ".git", ".github":
 			return false
 		}
 	}
 	base := parts[len(parts)-1]
+	switch base {
+	case "jenkinsfile", "cmakelists.txt", "gemfile", "pipfile", "gradlew", "mvnw", "go.work", "go.work.sum", "procfile", "vagrantfile", "brewfile":
+		return false
+	}
+	if strings.HasPrefix(base, "requirements.") || strings.HasPrefix(base, "requirements-") || strings.HasSuffix(base, ".lock") {
+		return false
+	}
 	for _, prefix := range []string{"license", "licence", "copying", "security", "makefile", "dockerfile", "taskfile", "justfile", "build", "install", "setup", "configure", "conftest"} {
 		if base == prefix || strings.HasPrefix(base, prefix+".") || strings.HasPrefix(base, prefix+"-") || strings.HasPrefix(base, prefix+"_") {
 			return false
@@ -285,9 +292,19 @@ func plainContent(name string) bool {
 	}
 	if strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml") || strings.HasSuffix(base, ".toml") ||
 		strings.HasSuffix(base, ".json") || strings.HasSuffix(base, ".xml") || strings.HasSuffix(base, ".mod") ||
-		strings.HasSuffix(base, ".sum") || strings.HasSuffix(base, ".mk") || strings.HasSuffix(base, ".bsh") {
+		strings.HasSuffix(base, ".sum") || strings.HasSuffix(base, ".mk") || strings.HasSuffix(base, ".bsh") ||
+		strings.HasSuffix(base, ".ini") || strings.HasSuffix(base, ".cfg") || strings.HasSuffix(base, ".conf") ||
+		strings.HasSuffix(base, ".properties") || strings.HasSuffix(base, ".gradle") || strings.HasSuffix(base, ".bazel") || strings.HasSuffix(base, ".nix") {
 		return false
 	}
+	return true
+}
+
+// Older comparison responses may omit both the blob SHA and patch. Only
+// familiar source extensions are plain when textual content is unproven.
+func plainContent(name string) bool {
+	if !safePath(name) { return false }
+	base := strings.ToLower(name[strings.LastIndex(name, "/")+1:])
 	if base == "hello.txt" { return true }
 	switch path.Ext(base) {
 	case ".go", ".py", ".js", ".jsx", ".ts", ".tsx", ".html", ".css", ".scss", ".sh", ".bash", ".zsh", ".rs", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".rb", ".php", ".swift", ".kt", ".kts", ".sql", ".vue", ".svelte":
@@ -348,12 +365,12 @@ func ordinary(entry treeEntry) bool {
 }
 
 func ordinaryChange(f changedFile, before, after map[string]treeEntry, protected map[string]bool) bool {
-	if before == nil || after == nil || !plainContent(f.Filename) || protected[f.Filename] || (f.SHA != "" && f.Patch == nil) {
+	if before == nil || after == nil || !safePath(f.Filename) || (f.Patch == nil && !plainContent(f.Filename)) || protected[f.Filename] || (f.SHA != "" && f.Patch == nil) {
 		return false
 	}
 	old, new := before[f.Filename], after[f.Filename]
 	if f.Previous != "" {
-		return plainContent(f.Previous) && !protected[f.Previous] &&
+		return safePath(f.Previous) && (f.Patch != nil || plainContent(f.Previous)) && !protected[f.Previous] &&
 			ordinary(before[f.Previous]) && after[f.Previous].Path == "" &&
 			old.Path == "" && ordinary(new)
 	}
