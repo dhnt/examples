@@ -67,9 +67,10 @@ it composes: `media combine "$(media pdf a.png b.png -o a.pdf)" b.pdf -o all.pdf
   speaker is synthetic (Kokoro `am_fenrir`, Apache-2.0; `--kokoro-voice` picks
   another); `--reference FILE` conditions on a voice sample instead, which
   must be the person's own recording or a synthetic voice, never someone
-  else's voice. Existing takes are kept unless `--force`. First run needs
-  `uv` (doctor prints the install line) and downloads pinned packages and
-  model weights (a few GB) into the bashy cache; runs on CUDA, Apple MPS or
+  else's voice. Existing takes are kept unless `--force`. It uses the
+  person's own Python environment (`MEDIA_VOICE_PY`) and installs none:
+  without one it prints the exact `uv` lines to set it up. Model weights (a
+  few GB) are fetched on the first run; runs on CUDA, Apple MPS or
   CPU. Disclose synthetic narration in the video (a caption line).
 - `camera NAME` segments read `camera/NAME.mp4|mov|webm`, as made by
   `record video`. `step NAME` runs `steps/NAME.sh` under bashy and records it
@@ -426,8 +427,8 @@ doctor() {
 		echo "ok   voice: System.Speech via pinned PowerShell fence" ;;
 	*) command -v espeak-ng >/dev/null && echo "ok   voice: espeak-ng" || { echo "MISSING voice: $ffm_voice"; bad=1; } ;;
 	esac
-	# Optional: the expressive local neural voice (media voice) needs uv.
-	command -v uv >/dev/null && echo "ok   neural voice (optional): uv" || echo "note neural voice (optional, media voice): $(uv_install_line)"
+	# Optional: the expressive local neural voice (media voice).
+	if neural_env >/dev/null; then echo "ok   neural voice (optional)"; else echo "note neural voice (optional): bashy media voice PROJECT prints how to set it up"; fi
 	[ -f "$video_sh" ] && echo "ok   video.sh: $video_sh" || { echo "MISSING video.sh: $video_sh"; bad=1; }
 	echo "ok   assembly: cards/subs/cut need only ffmpeg + agg (libass/drawtext not required)"
 	if [ $bad -ne 0 ]; then
@@ -622,7 +623,8 @@ cmd_narrate() {
 
 # ---- voice (local neural TTS) -----------------------------------------------
 
-# Pinned, permissively licensed: chatterbox-tts (MIT), kokoro (Apache-2.0).
+# Pinned: chatterbox-tts (MIT), kokoro (Apache-2.0); misaki[en] brings
+# phonemizer-fork (GPL 3 or later).
 # en_core_web_sm is pinned because misaki would otherwise fetch it at first use
 # through `uv pip`, which fails outside an activated environment.
 NEURAL_PKGS=(chatterbox-tts==0.1.7 kokoro==0.9.4 "misaki[en]==0.9.4" soundfile==0.14.0 setuptools==80.10.2
@@ -641,23 +643,37 @@ uv_install_line() {
 	esac
 }
 
-# neural_python: the cached environment's python (created once), or $MEDIA_VOICE_PY.
-neural_python() {
+# neural_env: the python of the person's own voice environment: $MEDIA_VOICE_PY,
+# else the one an earlier release set up in the cache. Fails when there is none.
+neural_env() {
 	if [ -n "${MEDIA_VOICE_PY:-}" ]; then echo "$MEDIA_VOICE_PY"; return 0; fi
-	local root py ready
+	local root py
 	root=$(voice_root)
 	case $(os_name) in windows) py=$root/.venv/Scripts/python.exe ;; *) py=$root/.venv/bin/python ;; esac
-	# The marker names the package set, so a changed pin reinstalls.
-	ready=$root/.ready-$(printf '%s\n' "${NEURAL_PKGS[@]}" | cksum | cut -d' ' -f1)
-	if [ ! -f "$ready" ]; then
-		command -v uv >/dev/null || die "voice: needs uv; install: $(uv_install_line)"
-		mkdir -p "$root"
-		note "voice: creating the local neural voice environment (one time, a few GB)"
-		[ -x "$py" ] || uv venv --python 3.11 "$root/.venv" >&2 || die "voice: uv venv failed"
-		uv pip install --python "$py" "${NEURAL_PKGS[@]}" >&2 || die "voice: package install failed"
-		: >"$ready"
-	fi
+	# The marker names the package set.
+	[ -x "$py" ] && [ -f "$root/.ready-$(printf '%s\n' "${NEURAL_PKGS[@]}" | cksum | cut -d' ' -f1)" ] || return 1
 	echo "$py"
+}
+
+# neural_python: never installs. One package in the set (phonemizer-fork) is
+# GPL, so the environment is the person's own install, like ffmpeg.
+neural_python() {
+	neural_env && return 0
+	local venv py pkgs
+	venv=$(native_path "$(voice_root)/own-venv")
+	case $(os_name) in windows) py=$venv/Scripts/python.exe ;; *) py=$venv/bin/python ;; esac
+	pkgs=$(printf " '%s'" "${NEURAL_PKGS[@]}")
+	{
+		echo "media: voice: needs your own Python environment with the voice packages (a few GB); media does not install it."
+		echo "  They include phonemizer-fork (GPL 3 or later); chatterbox-tts is MIT, kokoro Apache-2.0."
+		echo "  To set it up:"
+		command -v uv >/dev/null || echo "    $(uv_install_line)"
+		echo "    uv venv --python 3.11 '$venv'"
+		echo "    uv pip install --python '$py'$pkgs"
+		echo "  Then run the command again with it:"
+		echo "    MEDIA_VOICE_PY='$py' bashy media voice PROJECT"
+	} >&2
+	return 1
 }
 
 write_generator() {
@@ -733,7 +749,7 @@ cmd_voice() {
 		done
 	fi
 	local py gen
-	py=$(neural_python)
+	py=$(neural_python) || exit 1
 	gen=$(voice_root)/generate.py
 	mkdir -p "$(dirname "$gen")"
 	write_generator "$gen"

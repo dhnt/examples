@@ -10,7 +10,7 @@
 | `media pdf IMG... -o OUT.pdf [--title T --author A]` | images to PDF |
 | `media combine A.pdf B.pdf... -o OUT.pdf` | merge PDFs |
 | `media slides IN.pdf DIR` | `DIR/01.png`, `02.png`... for the video |
-| `media voice PROJECT [--energy 0.7] [--reference FILE] [--force]` | `PROJECT/voice/NN.wav`: an expressive local neural voice (Chatterbox, MIT; synthetic speaker or the person's own sample) for `narrate --own`; first run needs `uv` and downloads pinned packages and weights |
+| `media voice PROJECT [--energy 0.7] [--reference FILE] [--force]` | `PROJECT/voice/NN.wav`: an expressive local neural voice (Chatterbox, MIT; synthetic speaker or the person's own sample) for `narrate --own`; uses your own Python environment (`MEDIA_VOICE_PY`); without one it prints the `uv` lines to set it up |
 | `media narrate PROJECT --own \| --voice NAME` | `PROJECT/narration.m4a`: line N of `narration.txt` over segment N, fitted, -16 LUFS |
 | `media cards CARD.txt... -o OUT.mp4 [--secs N] [--size WxH]` | one MP4 from card text files (first line is the bold title), 4 s each by default |
 | `media subs TIMING.srt [LANG2.srt] -o OUT.ass [--video IN.mp4 --burn OUT.mp4]` | bilingual `.ass` (Primary + Secondary styles); with `--video/--burn` also burns the cues in and muxes the `.ass` as a soft track |

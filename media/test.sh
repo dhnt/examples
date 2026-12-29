@@ -110,6 +110,25 @@ m4a=$(media narrate "$TMP/proj" --own 2>"$TMP/own.err") || fail "--own after voi
 [ -s "$m4a" ] || fail "no narration from voice takes"
 pass "voice: neural takes (fake model) trimmed, guarded and narrated"
 
+# 6b. voice without an environment installs nothing: it names the lines to run.
+#     An environment that an earlier release set up is still used.
+mkdir -p "$TMP/uvbin"
+printf '#!/bin/sh\necho "$*" >>"%s"\n' "$TMP/uv.calls" >"$TMP/uvbin/uv"
+chmod +x "$TMP/uvbin/uv"
+if (unset MEDIA_VOICE_PY; PATH="$TMP/uvbin:$PATH" MEDIA_CACHE="$TMP/nocache" media voice "$TMP/proj" --force >/dev/null 2>"$TMP/own-env.err"); then fail "voice ran without an environment"; fi
+[ ! -e "$TMP/uv.calls" ] || fail "voice installed something: $(cat "$TMP/uv.calls")"
+for want in 'uv venv --python 3.11' 'uv pip install --python' "'misaki[en]==" 'GPL 3 or later' 'MEDIA_VOICE_PY='; do
+	grep -qF -- "$want" "$TMP/own-env.err" || fail "voice did not name \"$want\": $(cat "$TMP/own-env.err")"
+done
+root="$TMP/oldcache/bashy/media/neural-voice"
+mkdir -p "$root/.venv/bin" "$root/.venv/Scripts"
+cp "$TMP/fake-py" "$root/.venv/bin/python"
+cp "$TMP/fake-py" "$root/.venv/Scripts/python.exe"
+eval "$(sed -n '/^NEURAL_PKGS=(/,/)$/p' "$HERE/media.bsh")"
+: >"$root/.ready-$(printf '%s\n' "${NEURAL_PKGS[@]}" | cksum | cut -d' ' -f1)"
+(unset MEDIA_VOICE_PY; MEDIA_CACHE="$TMP/oldcache" media voice "$TMP/proj" --force >/dev/null 2>"$TMP/old-env.err") || fail "voice refused an environment set up earlier: $(cat "$TMP/old-env.err")"
+pass "voice: installs nothing, names the lines, keeps an earlier environment"
+
 # 7. cards: two card files -> one 1280x720 MP4 with one segment per card.
 printf 'Opening Night\nA film in three cues\n' >"$TMP/title.txt"
 printf 'Nora Vale\nvocals\n' >"$TMP/name.txt"
