@@ -4,9 +4,9 @@ go 1.27.0
 
 toolchain go1.27.5
 
-require github.com/qiangli/yoke v0.0.0-20261225103646-c03caf687483
+require github.com/qiangli/yoke v0.0.0-20261229212534-3887fa4e6b13
 
 require (
-	github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d // indirect
+	github.com/qiangli/coreutils v0.0.0-20261227184248-bf5bb226857d // indirect
 	golang.org/x/sys v0.50.0 // indirect
 )
