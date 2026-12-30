@@ -1,0 +1,1367 @@
+#!/usr/bin/env -S bashy --bashsharp
+# validate — check one challenge entry against the challenge's rules file,
+# before the person submits. It says what is missing; it never submits,
+# publishes, signs in or changes the entry.
+#
+#   bashy --bashsharp validate.bsh [--online] RULES.json ENTRY [PROMPT_ID]
+#   bashy --bashsharp validate.bsh --skill      (the guide text)
+#
+# Exit 0 when no line says missing, 1 when one does, 2 when nothing could be
+# checked (bad input). The rules are in CONTRACT.md (assertions 1 to 26).
+
+~~~skill as guide
+---
+name: challenge-guide
+description: Check a challenge entry (post.md with its links and a code folder) against the challenge's rules file (schema challenge-rules-1) before the person submits. Prints one line per rule (ok, missing, you must check) with what to do; never submits, publishes or signs in. Use when an entry is drafted and must be checked against the rules, or to see what is still missing.
+metadata:
+  requires: "has=bashy"
+---
+# challenge-guide — check an entry against the rules
+
+```sh
+bashy --bashsharp validate.bsh rules.json entry/
+bashy --bashsharp validate.bsh --online rules.json entry/ PROMPT_ID
+```
+
+- `RULES.json` is the finder's record for the challenge (schema
+  `challenge-rules-1`); `ENTRY` is a folder with `post.md`, the images it
+  uses and a `code` folder; `PROMPT_ID` names the prompt when the post
+  must be checked against one.
+- The first line names the challenge and its pages. Then one line per
+  rule starts with `ok`, `missing` or `you must check`; a line that is
+  not `ok` ends with what to do. The last line counts them.
+- `age`, `team`, `own work` and `terms` are always `you must check`:
+  only the person can say them.
+- Without `--online` nothing is opened; links are only checked for their
+  form. With it, every link is fetched once (GET, 15 s) and nothing else
+  is sent.
+- `CHALLENGE_GUIDE_NOW` (RFC 3339) sets the clock; tests use it.
+- Exit 0 when nothing is missing, 1 when something is, 2 on bad input.
+~~~
+
+~~~go as go
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// finding is one rule's line: kind is "ok", "missing" or "you must check".
+type finding struct {
+	kind string
+	rule string
+	text string
+}
+
+// loadRules reads the rules file; bad is one line saying what is wrong.
+func loadRules(path string) (map[string]any, string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "rules file not found: " + path
+		}
+		return nil, "rules file cannot be read: " + path
+	}
+	var doc map[string]any
+	if json.Unmarshal(b, &doc) != nil || doc == nil {
+		return nil, "rules file is not JSON: " + path
+	}
+	if _, ok := doc["prompts"].([]any); !ok {
+		return nil, "rules file has no prompts list: " + path
+	}
+	normalize(doc)
+	return doc, ""
+}
+
+// headingNames reads a list of headings as the finder writes them ("##
+// Name") into plain section names.
+func headingNames(v any) []any {
+	items, _ := v.([]any)
+	var out []any
+	for _, it := range items {
+		if s, ok := it.(string); ok {
+			out = append(out, strings.TrimSpace(strings.TrimLeft(s, "# ")))
+		}
+	}
+	return out
+}
+
+// normalize maps the finder's record names onto the contract's names
+// (dates.closes_at to ends, required_tags to tags, ...), so a record in
+// either shape is read; a schema field means the contract's shape.
+func normalize(doc map[string]any) {
+	if _, ok := doc["schema"]; ok {
+		return
+	}
+	dates, _ := doc["dates"].(map[string]any)
+	el, _ := doc["eligibility"].(map[string]any)
+	take := func(m map[string]any, dst string, src ...string) {
+		if v, ok := m[dst]; ok && v != nil && v != "" {
+			return
+		}
+		for _, s := range src {
+			if v, ok := m[s]; ok && v != nil {
+				m[dst] = v
+				return
+			}
+		}
+	}
+	take(doc, "url", "challenge_url")
+	if _, ok := doc["rules_urls"]; !ok {
+		var pages []any
+		for _, k := range []string{"contest_rules_url", "official_rules_url"} {
+			if v, ok := doc[k]; ok && v != nil {
+				pages = append(pages, v)
+			}
+		}
+		if len(pages) > 0 {
+			doc["rules_urls"] = pages
+		}
+	}
+	if dates != nil {
+		if _, ok := doc["starts"]; !ok {
+			doc["starts"] = dates["opens_at"]
+		}
+		if _, ok := doc["ends"]; !ok {
+			doc["ends"] = dates["closes_at"]
+		}
+	}
+	if el != nil {
+		for _, pair := range [][2]string{{"language", "language_for_prizes"}, {"ai_allowed", "ai_help_allowed"},
+			{"team", "team_allowed"}, {"min_age", "min_age_years"}} {
+			if v, ok := el[pair[1]]; ok {
+				if _, have := doc[pair[0]]; !have {
+					doc[pair[0]] = v
+				}
+			}
+		}
+		if _, ok := doc["credit_prior_work"]; !ok {
+			if s, _ := el["prior_work_rule"].(string); s != "" {
+				doc["credit_prior_work"] = true
+			}
+		}
+	}
+	items, _ := doc["prompts"].([]any)
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		take(m, "tags", "required_tags")
+		take(m, "entries_max", "max_entries")
+		if v, ok := el["max_entries_per_prompt"]; ok && v != nil {
+			if _, have := m["entries_max"]; !have {
+				m["entries_max"] = v
+			}
+		}
+		if _, ok := m["required_sections"]; !ok {
+			m["required_sections"] = headingNames(m["required_headings"])
+		}
+		if _, ok := m["optional_sections"]; !ok {
+			m["optional_sections"] = headingNames(m["optional_headings"])
+		}
+		if _, ok := m["needs"]; !ok {
+			var wants []any
+			if b, _ := m["requires_public_repo"].(bool); b {
+				wants = append(wants, "public_code")
+			}
+			if b, _ := m["requires_demo"].(bool); b {
+				wants = append(wants, "demo")
+			}
+			m["needs"] = wants
+		}
+	}
+}
+
+// str reads a string fact; "" when it is not there.
+func str(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+// list reads a list of strings.
+func list(m map[string]any, key string) []string {
+	var out []string
+	items, _ := m[key].([]any)
+	for _, it := range items {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// fact reads a yes/no fact written as a word or a bool; else "not found".
+func fact(m map[string]any, key string) string {
+	switch v := m[key].(type) {
+	case bool:
+		if v {
+			return "yes"
+		}
+		return "no"
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "yes", "true":
+			return "yes"
+		case "no", "false":
+			return "no"
+		}
+	}
+	return "not found"
+}
+
+// number reads a whole-number fact; found is false when it is not a number.
+func number(m map[string]any, key string) (int, bool) {
+	if f, ok := m[key].(float64); ok {
+		return int(f), true
+	}
+	return 0, false
+}
+
+// clockNow is CHALLENGE_GUIDE_NOW when set, else the system clock; the
+// label says which, for the first line.
+func clockNow() (time.Time, string, string) {
+	if s := os.Getenv("CHALLENGE_GUIDE_NOW"); s != "" {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return time.Time{}, "", "CHALLENGE_GUIDE_NOW is not an RFC 3339 time: " + s
+		}
+		return t, "CHALLENGE_GUIDE_NOW " + t.Format(time.RFC3339), ""
+	}
+	t := time.Now().UTC()
+	return t, "system time " + t.Format(time.RFC3339), ""
+}
+
+// left says the days or hours from now until at.
+func left(now, at time.Time) string {
+	d := at.Sub(now)
+	if days := int(d / (24 * time.Hour)); days >= 2 {
+		return fmt.Sprintf("%d days", days)
+	}
+	if hours := int(d / time.Hour); hours >= 1 {
+		return fmt.Sprintf("%d hours", hours)
+	}
+	return "under an hour"
+}
+
+// dateLines is rule 6: the clock must be before ends and not before starts.
+// The second result is a bad-input line (exit 2) when a date is malformed.
+func dateLines(rules map[string]any, now time.Time) ([]finding, string) {
+	ends := str(rules, "ends")
+	if ends == "" || ends == "not found" {
+		return []finding{{"you must check", "date", "ends not found — read the end date on the page"}}, ""
+	}
+	e, err := time.Parse(time.RFC3339, ends)
+	if err != nil {
+		return nil, "ends is not an RFC 3339 date with a time zone: " + ends
+	}
+	if starts := str(rules, "starts"); starts != "" && starts != "not found" {
+		s, err := time.Parse(time.RFC3339, starts)
+		if err != nil {
+			return nil, "starts is not an RFC 3339 date with a time zone: " + starts
+		}
+		if now.Before(s) {
+			return []finding{{"missing", "date", "the challenge opens on " + starts + "; wait until then"}}, ""
+		}
+	}
+	if now.After(e) {
+		return []finding{{"missing", "date", "submissions ended on " + ends}}, ""
+	}
+	return []finding{{"ok", "date", "ends " + ends + ", " + left(now, e) + " left"}}, ""
+}
+
+// personLines are rules 22 to 25: only the person can say them.
+func personLines(rules map[string]any) []finding {
+	age := "not found"
+	if n, ok := number(rules, "min_age"); ok {
+		age = fmt.Sprint(n)
+	}
+	fs := []finding{{"you must check", "age", "only you can say you are " + age + " or older"}}
+	if age == "not found" {
+		fs[0].text = "min_age not found — read the rules page"
+	}
+	switch fact(rules, "team") {
+	case "yes":
+		fs = append(fs, finding{"ok", "team", "teams are allowed"})
+	case "no":
+		fs = append(fs, finding{"you must check", "team", "teams are not allowed; this entry is one person's own"})
+	default:
+		fs = append(fs, finding{"you must check", "team", "not found — read the rules page"})
+	}
+	fs = append(fs, finding{"you must check", "own work", "the entry is your own work, begun in the entry period, and the prior work is credited"})
+	pages := list(rules, "rules_urls")
+	if len(pages) == 0 && str(rules, "url") != "" {
+		pages = []string{str(rules, "url")}
+	}
+	fs = append(fs, finding{"you must check", "terms", "only you accept the rules pages: " + strings.Join(pages, ", ")})
+	return fs
+}
+
+// oneLine puts text on one line: control characters and line breaks
+// become one space, so rules text cannot forge an output line.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+}
+
+// finish prints the lines and the count; the first line is the exit
+// code. Rules text is put on one line here, once, for every line.
+func finish(head string, fs []finding) string {
+	var b strings.Builder
+	ok, miss, check := 0, 0, 0
+	b.WriteString(oneLine(head) + "\n")
+	for _, f := range fs {
+		b.WriteString(f.kind + " " + f.rule + ": " + oneLine(f.text) + "\n")
+		switch f.kind {
+		case "ok":
+			ok++
+		case "missing":
+			miss++
+		default:
+			check++
+		}
+	}
+	code := "0"
+	if miss > 0 {
+		code = "1"
+	}
+	b.WriteString(fmt.Sprintf("%d ok, %d missing, %d you must check\n", ok, miss, check))
+	return code + "\n" + b.String()
+}
+
+// firstLine names the challenge, its pages and the clock.
+func firstLine(rules map[string]any, clock string) string {
+	name := str(rules, "name")
+	if name == "" {
+		name = "the challenge"
+	}
+	pages := list(rules, "rules_urls")
+	if u := str(rules, "url"); u != "" {
+		pages = append([]string{u}, pages...)
+	}
+	head := name
+	if len(pages) > 0 {
+		head += ": " + strings.Join(pages, " ; ")
+	}
+	return head + " — clock: " + clock
+}
+
+// hasPrompt says whether the rules file has a prompt with this id.
+func hasPrompt(rules map[string]any, id string) bool {
+	items, _ := rules["prompts"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok && str(m, "id") == id {
+			return true
+		}
+	}
+	return false
+}
+
+// post is the entry's post.md: its front matter keys, the tags and the body.
+type post struct {
+	front map[string]string
+	tags  []string
+	body  string
+	raw   string
+}
+
+var keyRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$`)
+
+// readPost splits the front matter (between --- lines) from the body and
+// reads its simple keys; tags may be a list, [a, b] or a, b.
+func readPost(path string) (post, string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return post{}, "post.md cannot be read: " + path
+	}
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	p := post{front: map[string]string{}, raw: text}
+	if strings.HasPrefix(text, "---\n") {
+		rest := text[4:]
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			p.front, p.tags = parseFront(rest[:end])
+			p.body = strings.TrimSpace(rest[end+4:])
+			return p, ""
+		}
+	}
+	p.body = strings.TrimSpace(text)
+	return p, ""
+}
+
+// parseFront reads "key: value" lines; a key with no value takes the
+// "- item" lines that follow. tags go to the list.
+func parseFront(text string) (map[string]string, []string) {
+	m := map[string]string{}
+	var tags []string
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		kv := keyRe.FindStringSubmatch(lines[i])
+		if kv == nil {
+			continue
+		}
+		key, val := kv[1], strings.TrimSpace(kv[2])
+		val = strings.Trim(val, `"'`)
+		if val == "" && i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "- ") {
+			for i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "- ") {
+				i++
+				tags = append(tags, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), "- ")))
+			}
+			continue
+		}
+		val = strings.Trim(val, "[]")
+		if key == "tags" {
+			for _, t := range strings.Split(val, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					tags = append(tags, t)
+				}
+			}
+			continue
+		}
+		m[key] = val
+	}
+	return m, tags
+}
+
+// prompts returns the rules file's prompts as maps.
+func prompts(rules map[string]any) []map[string]any {
+	var out []map[string]any
+	items, _ := rules["prompts"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// submissionRe is the site's template line naming the challenge and prompt.
+var submissionRe = regexp.MustCompile(`\*\s*This is a submission for the\s*\[([^\]]*)\]\(([^)\s]+)\)`)
+
+// choosePrompt is rule 8: the prompt named by the submission line, else the
+// front matter key prompt; it returns nil when the post names none.
+func choosePrompt(rules map[string]any, p post, promptID string) (map[string]any, []finding) {
+	var chosen map[string]any
+	why := "say which prompt this entry is for"
+	if m := submissionRe.FindStringSubmatch(p.body); m != nil {
+		label, url := strings.ToLower(m[1]), strings.TrimRight(m[2], "/")
+		page := strings.TrimRight(str(rules, "url"), "/")
+		if page != "" && url != page {
+			why = "the submission line names " + m[2] + ", this challenge's page is " + page
+		}
+		for _, pr := range prompts(rules) {
+			if page != "" && url != page {
+				break
+			}
+			if title := strings.ToLower(str(pr, "title")); title != "" && strings.HasSuffix(label, title) {
+				chosen = pr
+			}
+		}
+	} else if id := p.front["prompt"]; id != "" {
+		for _, pr := range prompts(rules) {
+			if str(pr, "id") == id {
+				chosen = pr
+			}
+		}
+		if chosen == nil {
+			why = "the front matter names prompt " + id + ", which is not in the rules file"
+		}
+	}
+	if chosen == nil {
+		return nil, []finding{{"missing", "prompt", why}}
+	}
+	name := str(chosen, "title") + " (" + str(chosen, "id") + ")"
+	if promptID != "" && promptID != str(chosen, "id") {
+		return chosen, []finding{{"missing", "prompt", "the post is for " + name + ", " + promptID + " was asked for"}}
+	}
+	return chosen, []finding{{"ok", "prompt", name}}
+}
+
+// tagLines is rule 9: a title, and every tag of the prompt in the tags.
+func tagLines(pr map[string]any, p post) []finding {
+	have := map[string]bool{}
+	for _, t := range p.tags {
+		have[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(t), "#")))] = true
+	}
+	var lack []string
+	for _, t := range list(pr, "tags") {
+		if !have[strings.ToLower(strings.TrimSpace(t))] {
+			lack = append(lack, "#"+t)
+		}
+	}
+	if strings.TrimSpace(p.front["title"]) == "" {
+		lack = append(lack, "the title is empty")
+	}
+	if len(lack) > 0 {
+		return []finding{{"missing", "tags", "add " + strings.Join(lack, "; ")}}
+	}
+	return []finding{{"ok", "tags", strings.Join(list(pr, "tags"), ", ") + " present"}}
+}
+
+// section is a heading of the post and what stands under it, until the
+// next heading of the same or a higher level.
+type section struct {
+	level int
+	name  string
+	text  string
+}
+
+var headingRe = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
+var commentRe = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
+var imageRe = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
+
+// sectionsOf splits the body at its headings, outside fenced code; the
+// text before the first heading is a section with no name. A section
+// ends at the next heading of the same or a higher level, so its text
+// holds the text under its sub-headings too (they stay sections of
+// their own, findable by name at any level).
+func sectionsOf(body string) []section {
+	var out []section
+	cur := section{}
+	fenced := false
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
+			fenced = !fenced
+		}
+		if m := headingRe.FindStringSubmatch(l); m != nil && !fenced {
+			out = append(out, cur)
+			cur = section{level: len(m[1]), name: m[2]}
+			continue
+		}
+		cur.text += l + "\n"
+	}
+	out = append(out, cur)
+	for i := range out {
+		if out[i].level == 0 {
+			continue
+		}
+		for j := i + 1; j < len(out) && out[j].level > out[i].level; j++ {
+			out[i].text += out[j].text
+		}
+	}
+	return out
+}
+
+// fold makes a heading comparable: lower case, letters and digits only.
+func fold(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// findSection returns the section with this heading, or nil.
+func findSection(secs []section, name string) *section {
+	for i := range secs {
+		if fold(secs[i].name) == fold(name) {
+			return &secs[i]
+		}
+	}
+	return nil
+}
+
+// hasContent says whether a section has text or an image, counting an
+// HTML comment (template text) as nothing.
+func hasContent(text string) bool {
+	clean := commentRe.ReplaceAllString(text, "")
+	return imageRe.MatchString(clean) || strings.TrimSpace(clean) != ""
+}
+
+// sectionLines is rule 10: required sections present and filled; optional
+// sections that are present filled.
+func sectionLines(pr map[string]any, p post) []finding {
+	req, opt := list(pr, "required_sections"), list(pr, "optional_sections")
+	secs := sectionsOf(p.body)
+	var lack []string
+	for _, name := range req {
+		if s := findSection(secs, name); s == nil {
+			lack = append(lack, "add ## "+name)
+		} else if !hasContent(s.text) {
+			lack = append(lack, "write under ## "+name+" or remove it")
+		}
+	}
+	for _, name := range opt {
+		if s := findSection(secs, name); s != nil && !hasContent(s.text) {
+			lack = append(lack, "write under ## "+name+" or remove it")
+		}
+	}
+	switch {
+	case len(lack) > 0:
+		return []finding{{"missing", "sections", strings.Join(lack, "; ")}}
+	case len(req) == 0:
+		return []finding{{"ok", "sections", "none required"}}
+	default:
+		filled := 0
+		for _, name := range opt {
+			if findSection(secs, name) != nil {
+				filled++
+			}
+		}
+		return []finding{{"ok", "sections", fmt.Sprintf("%d required sections filled, %d optional present", len(req), filled)}}
+	}
+}
+
+// templateLine is rule 11: the site's template hints are HTML comments.
+func templateLine(p post) []finding {
+	if i := strings.Index(p.body, "<!--"); i >= 0 {
+		quote := p.body[i:]
+		if j := strings.Index(quote, "-->"); j >= 0 {
+			quote = quote[:j+3]
+		}
+		quote = strings.Join(strings.Fields(quote), " ")
+		if r := []rune(quote); len(r) > 80 {
+			quote = string(r[:80]) + "…"
+		}
+		return []finding{{"missing", "template", quote + " — delete it or replace it with your text"}}
+	}
+	return []finding{{"ok", "template", "no template comment left"}}
+}
+
+// oneEntryLine is rule 12: with entries_max 1, no other post.md in a
+// sibling folder may name the same prompt.
+func oneEntryLine(rules, chosen map[string]any, entryDir string) []finding {
+	limit, ok := number(chosen, "entries_max")
+	name := str(chosen, "title")
+	if !ok || limit != 1 {
+		if !ok {
+			limit = 0
+		}
+		return []finding{{"ok", "one entry per prompt", fmt.Sprintf("limit %d found", limit)}}
+	}
+	entryDir = filepath.Clean(entryDir)
+	mine := filepath.Join(entryDir, "post.md")
+	entries, _ := os.ReadDir(filepath.Dir(entryDir))
+	for _, e := range entries {
+		other := filepath.Join(filepath.Dir(entryDir), e.Name(), "post.md")
+		if !e.IsDir() || other == mine {
+			continue
+		}
+		if q, bad := readPost(other); bad == "" {
+			if pr, _ := choosePrompt(rules, q, ""); pr != nil && str(pr, "id") == str(chosen, "id") {
+				return []finding{{"missing", "one entry per prompt", e.Name() + "/post.md also names " + name + "; only the first entry is judged"}}
+			}
+		}
+	}
+	return []finding{{"ok", "one entry per prompt", "limit 1, no other entry for " + name}}
+}
+
+// link is one link of the post; image marks a picture.
+type link struct {
+	target string
+	image  bool
+}
+
+var mdLinkRe = regexp.MustCompile(`!?\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)`)
+var imgTagRe = regexp.MustCompile(`<img\b[^>]*>`)
+var srcRe = regexp.MustCompile(`src\s*=\s*["']([^"']+)["']`)
+var bareRe = regexp.MustCompile(`https?://[^\s<>"'\]\)]+`)
+
+// linksOf lists every link target of the body once, in the order of the
+// post: markdown links and images, <img> sources and bare addresses.
+func linksOf(body string) []link {
+	type at struct {
+		pos int
+		l   link
+	}
+	var found []at
+	for _, m := range mdLinkRe.FindAllStringSubmatchIndex(body, -1) {
+		found = append(found, at{m[0], link{body[m[4]:m[5]], body[m[0]] == '!'}})
+	}
+	blank := func(s string) string { return strings.Repeat(" ", len(s)) }
+	rest := mdLinkRe.ReplaceAllStringFunc(body, blank)
+	for _, m := range imgTagRe.FindAllStringIndex(rest, -1) {
+		if sub := srcRe.FindStringSubmatch(rest[m[0]:m[1]]); sub != nil {
+			found = append(found, at{m[0], link{sub[1], true}})
+		}
+	}
+	rest = imgTagRe.ReplaceAllStringFunc(rest, blank)
+	for _, m := range bareRe.FindAllStringIndex(rest, -1) {
+		found = append(found, at{m[0], link{rest[m[0]:m[1]], false}})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].pos < found[j].pos })
+	seen := map[string]bool{}
+	var out []link
+	for _, a := range found {
+		target := strings.TrimRight(a.l.target, ".,;:!?")
+		if target != "" && !seen[target] {
+			seen[target] = true
+			out = append(out, link{target, a.l.image})
+		}
+	}
+	return out
+}
+
+// web says whether a target is an http or https address.
+func web(target string) bool {
+	return strings.HasPrefix(strings.ToLower(target), "http://") || strings.HasPrefix(strings.ToLower(target), "https://")
+}
+
+// linkProblem says why readers cannot open a link; "" when its form is right.
+func linkProblem(target string) string {
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "not a web address (use http:// or https://)"
+	}
+	if u.User != nil {
+		return "it carries a user name and password; remove them"
+	}
+	host := strings.ToLower(u.Hostname())
+	local := "readers cannot open an address of this computer or a local network"
+	if host == "localhost" {
+		return local
+	}
+	if !strings.Contains(host, ".") {
+		return "the host has no dot"
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate()) {
+		return local
+	}
+	for _, suffix := range []string{".local", ".internal", ".lan", ".home"} {
+		if strings.HasSuffix(host, suffix) {
+			return local
+		}
+	}
+	return ""
+}
+
+// fetched remembers the answer of every address opened in this run, so
+// each distinct link is fetched once.
+var fetched = map[string]string{}
+
+// fetch does one GET without following redirects; it answers the status
+// text or "no answer".
+func fetch(target string) string {
+	if status, ok := fetched[target]; ok {
+		return status
+	}
+	fetched[target] = "no answer"
+	req, err := http.NewRequest("GET", target, nil)
+	if err != nil {
+		return "no answer"
+	}
+	req.Header.Set("User-Agent", "challenge-guide")
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "no answer"
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	fetched[target] = resp.Status
+	return resp.Status
+}
+
+// opened says whether a status text is 2xx or 3xx.
+func opened(status string) bool {
+	return strings.HasPrefix(status, "2") || strings.HasPrefix(status, "3")
+}
+
+// inPage says whether a target is an anchor of the post or a mail
+// address: of the right form, never opened.
+func inPage(target string) bool {
+	return strings.HasPrefix(target, "#") || strings.HasPrefix(strings.ToLower(target), "mailto:")
+}
+
+// linkLines are rules 13 and 14: the form of every link, then, with
+// --online, whether each answers.
+func linkLines(p post, online bool) []finding {
+	var good []link
+	var bad []string
+	for _, l := range linksOf(p.body) {
+		if inPage(l.target) {
+			continue
+		}
+		if l.image && !web(l.target) {
+			continue // a picture file beside post.md is not a link (rule 20)
+		}
+		if why := linkProblem(l.target); why != "" {
+			bad = append(bad, redacted(l.target)+" — "+why)
+			continue
+		}
+		good = append(good, l)
+	}
+	switch {
+	case len(bad) > 0:
+		text := strings.Join(bad, "; ")
+		if len(good) > 0 && !online {
+			text += fmt.Sprintf("; %d more not opened (run with --online)", len(good))
+		}
+		return []finding{{"missing", "links", text}}
+	case len(good) == 0:
+		return []finding{{"ok", "links", "none"}}
+	case !online:
+		return []finding{{"you must check", "links", fmt.Sprintf("%d links not opened — run with --online or open each", len(good))}}
+	}
+	var failed []string
+	for _, l := range good {
+		if status := fetch(l.target); !opened(status) {
+			failed = append(failed, l.target+" — "+status)
+		}
+	}
+	if len(failed) > 0 {
+		return []finding{{"missing", "links", strings.Join(failed, "; ") + " — open each and fix it"}}
+	}
+	return []finding{{"ok", "links", fmt.Sprintf("%d links opened", len(good))}}
+}
+
+// needs says whether the prompt asks for this thing (public_code, demo).
+func needs(pr map[string]any, what string) bool {
+	for _, n := range list(pr, "needs") {
+		if n == what {
+			return true
+		}
+	}
+	return false
+}
+
+// sectionOrAll is the text under a heading, else the whole body.
+func sectionOrAll(secs []section, body, name string) string {
+	if s := findSection(secs, name); s != nil {
+		return s.text
+	}
+	return body
+}
+
+// repoLinks lists the links of a text with the form host/owner/repository
+// (more path parts allowed), leaving out the challenge's own pages.
+func repoLinks(text string, pages map[string]bool) []string {
+	var out []string
+	for _, l := range linksOf(text) {
+		if l.image || pages[l.target] || linkProblem(l.target) != "" {
+			continue
+		}
+		u, _ := url.Parse(l.target)
+		if len(strings.Split(strings.Trim(u.Path, "/"), "/")) >= 2 {
+			out = append(out, l.target)
+		}
+	}
+	return out
+}
+
+// gitOrigin reads the push address of the code folder's git repository
+// when it has one; a pushurl wins over the url.
+func gitOrigin(codeDir string) (string, bool) {
+	git := filepath.Join(codeDir, ".git")
+	if b, err := os.ReadFile(git); err == nil {
+		git = strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+		if !filepath.IsAbs(git) {
+			git = filepath.Join(codeDir, git)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(git, "config"))
+	if err != nil {
+		return "", false
+	}
+	origin, url, push := false, "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(l, "[remote "):
+			origin = strings.Contains(l, "\"origin\"")
+		case origin && strings.HasPrefix(l, "pushurl"):
+			push = gitValue(l[len("pushurl"):])
+		case origin && strings.HasPrefix(l, "url"):
+			url = gitValue(l[len("url"):])
+		}
+	}
+	if push != "" {
+		return push, true
+	}
+	return url, url != ""
+}
+
+// gitValue reads the value of a git config line after its key.
+func gitValue(s string) string {
+	return strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "=")), `"`)
+}
+
+// redacted prints an address without its user name and password.
+func redacted(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return s
+	}
+	u.User = nil
+	return u.String()
+}
+
+// sameRepo says whether two addresses name one repository.
+func sameRepo(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if strings.HasPrefix(s, "git@") {
+			host, path, _ := strings.Cut(strings.TrimPrefix(s, "git@"), ":")
+			s = "ssh://" + host + "/" + path
+		}
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			s = u.Host + u.Path
+		}
+		return strings.TrimSuffix(strings.TrimRight(s, "/"), ".git")
+	}
+	return norm(a) == norm(b)
+}
+
+// codeLines is rule 15: a public repository link under Code (else
+// anywhere), online the same one the code folder pushes to.
+func codeLines(rules, chosen map[string]any, p post, entryDir string, online bool) []finding {
+	if !needs(chosen, "public_code") {
+		return nil
+	}
+	pages := map[string]bool{str(rules, "url"): true}
+	for _, u := range list(rules, "rules_urls") {
+		pages[u] = true
+	}
+	secs := sectionsOf(p.body)
+	repos := repoLinks(sectionOrAll(secs, p.body, "Code"), pages)
+	if len(repos) == 0 {
+		return []finding{{"missing", "code", "add a link to your public repository under ## Code"}}
+	}
+	repo := repos[0]
+	if online {
+		status := fetch(repo)
+		switch {
+		case strings.HasPrefix(status, "2"):
+		case strings.HasPrefix(status, "4"):
+			return []finding{{"missing", "code", "the repository is not public or the link is wrong (" + repo + " answered " + status + ")"}}
+		default:
+			return []finding{{"you must check", "code", repo + " answered " + status + " — open it in a private browser window"}}
+		}
+	}
+	if origin, ok := gitOrigin(filepath.Join(entryDir, "code")); ok && !sameRepo(origin, repo) {
+		return []finding{{"missing", "code", "the code folder pushes to " + redacted(origin) + ", the post names " + repo + " — make them the same"}}
+	}
+	return []finding{{"ok", "code", repo}}
+}
+
+// demoLine is rule 16: a link or a picture under Demo (else anywhere).
+func demoLine(chosen map[string]any, p post) []finding {
+	if !needs(chosen, "demo") {
+		return nil
+	}
+	secs := sectionsOf(p.body)
+	if len(linksOf(sectionOrAll(secs, p.body, "Demo"))) == 0 {
+		return []finding{{"missing", "demo", "a link to the deployed project, a demo video, or screenshots under ## Demo"}}
+	}
+	return []finding{{"ok", "demo", "a link or a picture under ## Demo"}}
+}
+
+var priorLineRe = regexp.MustCompile(`(?im)^\s*prior work:\s*(\S.*)$`)
+
+// priorLines is rule 17: prior work credited under a heading, or stated
+// in a "Prior work:" line.
+func priorLines(rules map[string]any, p post) []finding {
+	switch fact(rules, "credit_prior_work") {
+	case "no":
+		return nil
+	case "not found":
+		return []finding{{"you must check", "prior work", "not found — read the rules page"}}
+	}
+	for _, s := range sectionsOf(p.body) {
+		f := fold(s.name)
+		if (strings.Contains(f, "priorwork") || strings.Contains(f, "credits") || strings.Contains(f, "acknowledg")) && hasContent(s.text) {
+			return []finding{{"ok", "prior work", "credited under ## " + s.name}}
+		}
+	}
+	if priorLineRe.MatchString(p.body) {
+		return []finding{{"ok", "prior work", "stated in a Prior work: line"}}
+	}
+	return []finding{{"missing", "prior work", "name the prior work you built on, with a link, or write \"Prior work: none\""}}
+}
+
+var proseFenceRe = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
+var proseCodeRe = regexp.MustCompile("`[^`\n]*`")
+var proseURLRe = regexp.MustCompile(`(?:https?://|www\.)\S+`)
+var proseTagRe = regexp.MustCompile(`<[^>]*>`)
+var wordRe = regexp.MustCompile(`[\p{L}\p{N}']+`)
+
+// englishWords are the function words whose share says "English".
+var englishWords = strings.Fields("the and i to a of in my for is it that this with on was are be have what how not but as at from or an by so we you")
+
+// isEnglish says whether a word is one of them.
+func isEnglish(w string) bool {
+	for _, e := range englishWords {
+		if e == w {
+			return true
+		}
+	}
+	return false
+}
+
+// proseText is the body without code, addresses, pictures and tags: the
+// words a reader reads.
+func proseText(body string) string {
+	t := proseFenceRe.ReplaceAllString(body, " ")
+	t = proseCodeRe.ReplaceAllString(t, " ")
+	t = mdLinkRe.ReplaceAllString(t, "$1")
+	t = proseURLRe.ReplaceAllString(t, " ")
+	t = commentRe.ReplaceAllString(t, " ")
+	return proseTagRe.ReplaceAllString(t, " ")
+}
+
+// languageLines is rule 18: English function words in at least 5 % of the
+// words; more than 30 % non-Latin letters is not the challenge's language.
+func languageLines(rules map[string]any, p post) []finding {
+	lang := strings.ToLower(str(rules, "language"))
+	if lang == "" || lang == "not found" {
+		return nil
+	}
+	if lang != "en" && lang != "english" {
+		return []finding{{"you must check", "language", "the script checks English only; " + str(rules, "language") + " is asked"}}
+	}
+	text := proseText(p.body)
+	words := wordRe.FindAllString(text, -1)
+	english := 0
+	for _, w := range words {
+		if isEnglish(strings.ToLower(w)) {
+			english++
+		}
+	}
+	letters, nonLatin := 0, 0
+	for _, r := range text {
+		if unicode.IsLetter(r) {
+			letters++
+			if r >= 0x0250 {
+				nonLatin++
+			}
+		}
+	}
+	switch {
+	case letters > 0 && float64(nonLatin) > 0.3*float64(letters):
+		return []finding{{"missing", "language", "the post is not in English; " + str(rules, "language") + " is the challenge's language"}}
+	case len(words) > 0 && float64(english) >= 0.05*float64(len(words)):
+		return []finding{{"ok", "language", "English"}}
+	default:
+		return []finding{{"you must check", "language", "the script cannot tell — read the post yourself"}}
+	}
+}
+
+// image is a picture of the post with its text and its source.
+type image struct {
+	text   string
+	source string
+}
+
+var imgMdRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*([^)\s]+)`)
+var altRe = regexp.MustCompile(`alt\s*=\s*["']([^"']*)["']`)
+
+// imagesOf lists the post's pictures: ![text](source) and <img alt src>.
+func imagesOf(body string) []image {
+	var out []image
+	for _, m := range imgMdRe.FindAllStringSubmatch(body, -1) {
+		out = append(out, image{strings.TrimSpace(m[1]), m[2]})
+	}
+	for _, m := range imgTagRe.FindAllString(body, -1) {
+		im := image{}
+		if a := altRe.FindStringSubmatch(m); a != nil {
+			im.text = strings.TrimSpace(a[1])
+		}
+		if s := srcRe.FindStringSubmatch(m); s != nil {
+			im.source = s[1]
+		}
+		out = append(out, im)
+	}
+	return out
+}
+
+// imageLines is rule 20: every picture has a text, and a file source exists
+// beside post.md.
+func imageLines(entryDir string, p post) []finding {
+	imgs := imagesOf(p.body)
+	if len(imgs) == 0 {
+		return []finding{{"ok", "images", "none"}}
+	}
+	var lack []string
+	for i, im := range imgs {
+		name := im.source
+		if name == "" {
+			name = fmt.Sprintf("picture %d", i+1)
+		}
+		if im.text == "" {
+			lack = append(lack, name+": describe the picture")
+		}
+		if im.source == "" {
+			lack = append(lack, "an <img> has no source")
+		} else if !web(im.source) {
+			if _, err := os.Stat(filepath.Join(entryDir, filepath.FromSlash(im.source))); err != nil {
+				lack = append(lack, name+" is not beside post.md")
+			}
+		}
+	}
+	if len(lack) > 0 {
+		return []finding{{"missing", "images", strings.Join(lack, "; ")}}
+	}
+	return []finding{{"ok", "images", fmt.Sprintf("%d pictures, each with a text", len(imgs))}}
+}
+
+var aiToolRe = regexp.MustCompile(`(?i)\b(chatgpt|gpt-?\d|claude|copilot|gemini|cursor|codex|deepseek|llama|mistral|qwen|openai|anthropic|ai|llm|language model)\b`)
+var denialRe = regexp.MustCompile(`(?i)\b(no|not|without|never|none)\b|n['’]t`)
+
+// aiTool returns the AI tool the post names: the first one in a line
+// that does not deny it. "No AI help was used" is a disclaimer, not a
+// tool; only the person can say whether it is true.
+func aiTool(body string) string {
+	for _, l := range strings.Split(body, "\n") {
+		if m := aiToolRe.FindString(l); m != "" && !denialRe.MatchString(l) {
+			return m
+		}
+	}
+	return ""
+}
+
+// aiLine is rule 21: AI help allowed, or not, or not found.
+func aiLine(rules map[string]any, p post) []finding {
+	tool := aiTool(p.body)
+	switch fact(rules, "ai_allowed") {
+	case "yes":
+		if tool != "" {
+			return []finding{{"ok", "ai", "AI help is allowed; the post names " + tool}}
+		}
+		return []finding{{"ok", "ai", "AI help is allowed; the post names no AI tool"}}
+	case "no":
+		if tool != "" {
+			return []finding{{"missing", "ai", "AI help is not allowed in this challenge"}}
+		}
+		return []finding{{"you must check", "ai", "only you can say that no AI help was used"}}
+	default:
+		return []finding{{"you must check", "ai", "not found — read the rules page about AI help"}}
+	}
+}
+
+// leak is one private finding: file, line and kind, never the thing itself.
+type leak struct {
+	file string
+	line int
+	kind string
+}
+
+// knownKeys are token shapes in common services.
+var knownKeys = []struct {
+	re   *regexp.Regexp
+	kind string
+}{
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "an access key"},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}`), "a token"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), "a token"},
+	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "a token"},
+	{regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`), "an API key"},
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`), "a token"},
+	{regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`), "a token"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "a token"},
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "a private key"},
+}
+
+var settingRe = regexp.MustCompile(`(?i)\b(secret|token|password|passwd|api[_ -]?key|access[_ -]?key)\b\s*[:=]\s*["']?([A-Za-z0-9_+/=-]{16,})`)
+var settingKind = map[string]string{"secret": "a secret", "token": "a token", "password": "a password", "passwd": "a password",
+	"apikey": "an API key", "api_key": "an API key", "api key": "an API key", "api-key": "an API key",
+	"accesskey": "an access key", "access_key": "an access key", "access key": "an access key", "access-key": "an access key"}
+
+// placeholder says whether a value is a stand-in, not a secret.
+func placeholder(v string) bool {
+	v = strings.ToLower(v)
+	return strings.Contains(v, "xxxx") || strings.HasPrefix(v, "your") || strings.HasPrefix(v, "example") ||
+		strings.HasPrefix(v, "<") || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "change") || strings.HasPrefix(v, "_")
+}
+
+// secretKind names the secret a line sets, or "".
+func secretKind(l string) string {
+	for _, k := range knownKeys {
+		if m := k.re.FindString(l); m != "" && !placeholder(m) {
+			return k.kind
+		}
+	}
+	for _, m := range settingRe.FindAllStringSubmatch(l, -1) {
+		if !placeholder(m[2]) {
+			return settingKind[strings.ToLower(m[1])]
+		}
+	}
+	return ""
+}
+
+var mailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+var exampleMailRe = regexp.MustCompile(`@example\.(com|org|net)$`)
+var attrRe = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*["'][^"']*["']`)
+var homePathRe = regexp.MustCompile(`(^|[^A-Za-z0-9])(/Users/[^/\s"'<>]+|/home/([^/\s"'<>]+)|[A-Za-z]:\\Users\\[^\\\s"'<>]+)`)
+var serviceAccounts = map[string]bool{"_apt": true, "postgres": true, "mysql": true, "mongodb": true, "redis": true, "nginx": true,
+	"www-data": true, "docker": true, "daemon": true, "nobody": true, "git": true, "runner": true, "bot": true, "service": true}
+
+// localRe is a local network address or a local machine name;
+// localhost and loopback addresses are left out: setup prose may name
+// them and they tell nothing about the writer's network.
+var localRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9.-])(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[A-Za-z0-9-]+\.(local|internal|lan|home))\b`)
+
+// isText says a file is text: no NUL byte in its first 8 KB.
+func isText(b []byte) bool { return !bytes.Contains(b[:min(len(b), 8192)], []byte{0}) }
+
+// scanText finds private data in one text file, line by line.
+func scanText(name string, body []byte) []leak {
+	var out []leak
+	for i, l := range strings.Split(string(body), "\n") {
+		if kind := secretKind(l); kind != "" {
+			out = append(out, leak{name, i + 1, kind})
+		}
+		clean := mdLinkRe.ReplaceAllString(attrRe.ReplaceAllString(l, " "), "$1")
+		if m := mailRe.FindString(clean); m != "" && !exampleMailRe.MatchString(m) {
+			out = append(out, leak{name, i + 1, "an e-mail address"})
+		}
+		if m := homePathRe.FindStringSubmatch(l); m != nil && (!strings.HasPrefix(m[2], "/home/") || !serviceAccounts[m[3]]) {
+			out = append(out, leak{name, i + 1, "a home path"})
+		}
+		if localRe.MatchString(l) {
+			out = append(out, leak{name, i + 1, "a local network address"})
+		}
+	}
+	return out
+}
+
+var secretFileRe = regexp.MustCompile(`^\.env(\.[^/]*)?$|\.(pem|key|p12)$|^id_(rsa|ed25519|ecdsa)|^\.netrc$`)
+var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "build": true}
+
+// privateLines is rule 19: post.md and every text file under code, free of
+// secrets, addresses, home paths and secret files.
+func privateLines(entryDir string, p post) []finding {
+	leaks := scanText("post.md", []byte(p.raw))
+	files := 1
+	codeDir := filepath.Join(entryDir, "code")
+	_ = filepath.WalkDir(codeDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(entryDir, path)
+		if d.IsDir() {
+			if skipDirs[d.Name()] && path != codeDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if secretFileRe.MatchString(name) && !strings.HasSuffix(name, ".example") && !strings.HasSuffix(name, ".sample") && !strings.HasSuffix(name, ".template") {
+			leaks = append(leaks, leak{filepath.ToSlash(rel), 0, "a secret file"})
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || !isText(b) {
+			return nil
+		}
+		files++
+		leaks = append(leaks, scanText(filepath.ToSlash(rel), b)...)
+		return nil
+	})
+	if len(leaks) == 0 {
+		return []finding{{"ok", "private", fmt.Sprintf("nothing found in %d files", files)}}
+	}
+	var parts []string
+	for i, l := range leaks {
+		if i == 3 {
+			break
+		}
+		if l.line == 0 {
+			parts = append(parts, l.file+" — "+l.kind)
+		} else {
+			parts = append(parts, fmt.Sprintf("%s:%d — %s", l.file, l.line, l.kind))
+		}
+	}
+	text := strings.Join(parts, "; ")
+	if len(leaks) > 3 {
+		text += fmt.Sprintf(" (%d findings)", len(leaks))
+	}
+	return []finding{{"missing", "private", text + " — remove it before the post or the repository is public"}}
+}
+
+// Validate runs every check; the first line of the answer is the exit
+// code and the rest is the report.
+func Validate(rulesPath, entryDir, promptID, online string) string {
+	quit := func(s string) string { return "2\n" + oneLine(s) + "\n" } // a bad-input line is one line too
+	rules, bad := loadRules(rulesPath)
+	if bad != "" {
+		return quit(bad)
+	}
+	if _, err := os.Stat(filepath.Join(entryDir, "post.md")); err != nil {
+		return quit("entry folder has no post.md: " + entryDir)
+	}
+	if promptID != "" && !hasPrompt(rules, promptID) {
+		return quit("no prompt " + promptID + " in the rules file")
+	}
+	now, clock, bad := clockNow()
+	if bad != "" {
+		return quit(bad)
+	}
+	fs, bad := dateLines(rules, now)
+	if bad != "" {
+		return quit(bad)
+	}
+	p, bad := readPost(filepath.Join(entryDir, "post.md"))
+	if bad != "" {
+		return quit(bad)
+	}
+	chosen, fs2 := choosePrompt(rules, p, promptID)
+	fs = append(fs, fs2...)
+	if chosen != nil {
+		fs = append(fs, tagLines(chosen, p)...)
+		fs = append(fs, sectionLines(chosen, p)...)
+		fs = append(fs, oneEntryLine(rules, chosen, entryDir)...)
+	}
+	fs = append(fs, templateLine(p)...)
+	fs = append(fs, linkLines(p, online == "1")...)
+	if chosen != nil {
+		fs = append(fs, codeLines(rules, chosen, p, entryDir, online == "1")...)
+		fs = append(fs, demoLine(chosen, p)...)
+	}
+	fs = append(fs, priorLines(rules, p)...)
+	fs = append(fs, languageLines(rules, p)...)
+	fs = append(fs, privateLines(entryDir, p)...)
+	fs = append(fs, imageLines(entryDir, p)...)
+	fs = append(fs, aiLine(rules, p)...)
+	fs = append(fs, personLines(rules)...)
+	return finish(firstLine(rules, clock), fs)
+}
+
+// END OF GO
+~~~
+
+set -u
+PROG=validate
+usage() {
+    printf '%s\n' 'Usage: validate.bsh [--online] RULES.json ENTRY [PROMPT_ID]' '       validate.bsh --skill | --help'
+}
+bad() { printf '%s: %s\n' "$PROG" "$1" >&2; exit 2; }
+
+[ "${1:-}" = validate ] && shift
+online=; pos=()
+for a in "$@"; do
+    case "$a" in
+        --online) online=1 ;;
+        --skill) sed -n '/^~~~skill as guide$/,/^~~~$/p' "${BASH_SOURCE[0]}" | sed '1d;$d'; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) bad "Unknown option $a. Run validate.bsh --help." ;;
+        *) pos+=("$a") ;;
+    esac
+done
+[ "${#pos[@]}" -ge 2 ] && [ "${#pos[@]}" -le 3 ] || bad 'Give RULES.json and ENTRY, and PROMPT_ID when wanted. Run validate.bsh --help.'
+
+res := go.Validate("${pos[0]}", "${pos[1]}", "${pos[2]:-}", "$online")
+[ -n "$res" ] || bad 'Could not run the checks.'
+code=${res%%$'\n'*}
+printf '%s' "${res#*$'\n'}"
+exit "$code"
