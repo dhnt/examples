@@ -3,7 +3,7 @@ set -eu
 umask 077
 [ "${POSTING_OWNER:-}" = true ] || { echo 'Only the owner can open this page.' >&2; exit 2; }
 if [ "$#" -ne 6 ]; then
-    echo 'Use sheet.sh SHOP_FOLDER facebook|nextdoor item|sale ITEM_ID|- PUBLIC_LINK NEW_FOLDER.' >&2
+    echo 'Use sheet.sh SHOP_FOLDER facebook|nextdoor item|sale ITEM_ID|- PUBLIC_LINK|- NEW_FOLDER. A - link uses the address from bashy garage-sale publish-outpost.' >&2
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -22,6 +22,14 @@ case "$2:$3" in
     nextdoor:sale) recipe=recipes/nextdoor.json; place=event ;;
     *) echo 'Choose Facebook or Nextdoor and an item or the whole sale.' >&2; exit 2 ;;
 esac
+link=$5
+if [ "$link" = "-" ]; then
+    auth=$("${BASHY_BIN:-bashy}" app show garage-sale --field auth 2>/dev/null) || auth=
+    [ "$auth" = "public" ] || { echo 'The shop is not open yet. Run: bashy garage-sale publish-outpost, then make the sheet again.' >&2; exit 2; }
+    json=$(bashy --bashsharp "$here/garage-sale.bsh" publish-outpost --json --dry-run 2>/dev/null) || json=
+    link=$(printf '%s' "$json" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$link" ] || { echo 'There is no public address yet. Run: bashy garage-sale publish-outpost, then make the sheet again.' >&2; exit 2; }
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 if [ -n "${STOREFRONT_URL:-}" ]; then
@@ -29,7 +37,7 @@ if [ -n "${STOREFRONT_URL:-}" ]; then
 else
     cp "$source/catalog.json" "$work/live.json"
 fi
-bashy jq -e --slurpfile live "$work/live.json" --arg kind "$3" --arg id "$4" --arg link "$5" '
+bashy jq -e --slurpfile live "$work/live.json" --arg kind "$3" --arg id "$4" --arg link "$link" '
     def money: . as $c | "$\(($c / 100)|floor).\(("0"+(($c % 100)|tostring))[-2:])";
     def description: .name + " · " + (.price_cents|money) + (if (.condition // "") != "" then " · " + .condition else "" end);
     def photos: map(.photo // empty);

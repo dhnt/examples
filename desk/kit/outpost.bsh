@@ -15,8 +15,9 @@
 # publish upserts `outpost apps add NAME --url http://127.0.0.1:PORT/NAME/`
 # (with --require-login unless public, and --icon from --icon or the app's
 # fleet record), so a re-run converges on the same entry. --public also sets
-# `bashy app set NAME --auth public`; unpublish runs `outpost apps rm NAME`
-# and returns a public console record to --auth system. --dry-run reads but
+# `bashy app set NAME --auth public`; unpublish first returns a public
+# console record to --auth system, then runs `outpost apps rm NAME`, so a
+# silent outpost cannot leave the shop public. --dry-run reads but
 # never writes and prints the commands it would run. --json prints one
 # object; failures are {code,message}, exit 2 for usage and 1 otherwise.
 # OUTPOST_BIN and BASHY_BIN select the binaries (tests stub them).
@@ -149,24 +150,37 @@ kit_outpost() { # VERB TOOL NAME PORT PUBLIC [ARGS...]
       cmds[n++]=$add
       ;;
     unpublish-outpost)
-      cmds[n++]="$op"$'\x1f'apps$'\x1f'rm$'\x1f'"$name"
+      # Close the console record first: if the outpost does not answer,
+      # the shop must still stop being public before anything is reported.
       if [[ $registered == true && $auth == public ]]; then
         cmds[n++]="$runner"$'\x1f'app$'\x1f'set$'\x1f'"$name"$'\x1f'--auth$'\x1f'system
       fi
+      cmds[n++]="$op"$'\x1f'apps$'\x1f'rm$'\x1f'"$name"
       ;;
     *) kit_outpost_fail usage "unknown verb $verb" 2; return ;;
   esac
 
   local -a argv
-  local out
+  local out failed=''
   if [[ $dry == false ]]; then
     for ((i = 0; i < n; i++)); do
       IFS=$'\x1f' read -r -a argv <<< "${cmds[i]}"
       if ! out=$("${argv[@]}" 2>&1); then
+        # Unpublish runs every step even after a failure: closing the
+        # shop comes first and must not be skipped because the outpost
+        # is down. The failure is reported once all steps have run.
+        if [[ $verb == unpublish-outpost && -z $failed ]]; then
+          failed="${argv[*]:0:3} failed: ${out:-no output}"
+          continue
+        fi
         kit_outpost_fail outpost_failed "${argv[*]:0:3} failed: ${out:-no output}" 1
         return
       fi
     done
+    if [[ -n $failed ]]; then
+      kit_outpost_fail outpost_failed "$failed" 1
+      return
+    fi
   fi
   [[ $verb == unpublish-outpost ]] || url=$(kit_outpost_owner_url "$name")
 

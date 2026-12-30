@@ -1,0 +1,92 @@
+#!/usr/bin/env -S bashy --bashsharp
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+runner=${BASHY_BIN:-bashy}
+port=${CONSOLE_PORT:-22749}
+# The shared publish-outpost / unpublish-outpost verbs (no copy here).
+source "$here/../desk/kit/outpost.bsh"
+
+usage() {
+  cat <<'EOF'
+garage-sale publish-outpost|unpublish-outpost
+  publish-outpost [--private] [--icon URL] [--json] [--dry-run]
+           Open the shop to everyone: it prints the address for buyers
+           and your own Staff address, plus a QR code for a phone.
+           Buyers need no login.
+           --private requires an outpost login instead.
+  unpublish-outpost [--json] [--dry-run]
+           Close the shop to strangers again.
+EOF
+}
+
+# json_field FIELD JSON — one string field of the kit's --json output.
+json_field() {
+  printf '%s' "$2" | sed -n 's/.*"'$1'":"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# staff_url BUYERS_URL — the owner's Apps page for this shop: the same
+# satellite address with /app/apps/ before the shop name. Only through
+# that page does the shop know the signed-in owner; through the buyers'
+# address everyone is a stranger.
+staff_url() {
+  printf '%s' "$1" | sed 's|/app/garage-sale/|/app/apps/garage-sale/|'
+}
+
+publish() {
+  case " $* " in
+    *" --json "*)
+      local out rc=0 url staff
+      out=$(kit_outpost publish-outpost garage-sale garage-sale "$port" true "$@") || rc=$?
+      if [[ $rc -ne 0 ]]; then
+        printf '%s\n' "$out"
+        return "$rc"
+      fi
+      url=$(json_field url "$out")
+      if [[ -n $url ]]; then
+        staff=$(staff_url "$url")
+        if [[ $staff != "$url" ]]; then
+          out=${out/"\"url\":\"$url\""/"\"url\":\"$url\",\"staffUrl\":\"$staff\""}
+        fi
+      fi
+      printf '%s\n' "$out"
+      ;;
+    *" --dry-run "*) kit_outpost publish-outpost garage-sale garage-sale "$port" true "$@" ;;
+    *)
+      local out rc=0 url staff
+      out=$(kit_outpost publish-outpost garage-sale garage-sale "$port" true --json "$@") || rc=$?
+      if [[ $rc -ne 0 ]]; then
+        printf 'garage-sale: %s\n' "$(json_field message "$out")" >&2
+        return "$rc"
+      fi
+      url=$(json_field url "$out")
+      if [[ -z $url ]]; then
+        cat <<'EOF'
+Your shop is listed on this computer, but it has no public address yet.
+That is because this computer is not linked to your account yet.
+Next step: run `outpost register`, follow the steps to sign up or sign
+in and link this computer, then run `bashy garage-sale publish-outpost`
+again.
+EOF
+        return 0
+      fi
+      staff=$(staff_url "$url")
+      printf 'For buyers: %s\n' "$url"
+      printf 'For you, Staff: %s\n' "$staff"
+      "$runner" share qr "$url" || printf 'The QR code could not be shown; the address above works on its own.\n'
+      ;;
+  esac
+}
+
+case "${1:-}" in
+  publish-outpost) shift; publish "$@" ;;
+  unpublish-outpost)
+    kit_outpost unpublish-outpost garage-sale garage-sale "$port" true "${@:2}"
+    case " ${*:2} " in
+      *" --json "*|*" --dry-run "*) ;;
+      *) printf 'Strangers can no longer open the shop.\n' ;;
+    esac
+    ;;
+  -h|--help|help|"") usage ;;
+  *) printf 'garage-sale: unknown verb %s\n' "$1" >&2; usage >&2; exit 2 ;;
+esac
