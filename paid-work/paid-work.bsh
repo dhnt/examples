@@ -829,17 +829,42 @@ func awardTag(link string) string {
 	return fmt.Sprintf("award-%x", sha256.Sum256([]byte(link)))
 }
 
-func (a award) valid() bool {
+func (a award) invalidField() string {
 	part := regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 	owner, name, _ := strings.Cut(a.Repository, "/")
 	_, err := time.Parse(time.RFC3339, a.Deadline)
 	nonce, e := hex.DecodeString(a.Nonce)
-	return e == nil && len(nonce) == 16 && part.MatchString(a.Team) && err == nil &&
-		!strings.Contains(a.Repository, "..") && !strings.Contains(a.Story, "..") &&
-		a.Sprint > 0 && len(a.Stories) == 1 && a.Stories[a.Story] != "" && part.MatchString(a.Story) && a.Task != "" &&
-		part.MatchString(a.Customer) && part.MatchString(a.Account) && a.Customer != a.Account && part.MatchString(a.Circle) &&
-		part.MatchString(owner) && part.MatchString(name) && part.MatchString(a.Github) && !strings.EqualFold(owner, a.Github) &&
-		a.RepoID > 0 && a.WorkerID > 0 && RequiredChecksValid(a.Checks) == "valid"
+	switch {
+	case e != nil || len(nonce) != 16:
+		return "nonce"
+	case !part.MatchString(a.Team):
+		return "team name"
+	case err != nil:
+		return "deadline"
+	case a.Sprint <= 0:
+		return "sprint ID"
+	case strings.Contains(a.Story, "..") || !part.MatchString(a.Story) || len(a.Stories) != 1 || a.Stories[a.Story] == "":
+		return "onboarded story"
+	case a.Task == "":
+		return "story title"
+	case !part.MatchString(a.Customer):
+		return "owner account"
+	case !part.MatchString(a.Account) || a.Customer == a.Account:
+		return "contractor account"
+	case !part.MatchString(a.Circle):
+		return "circle"
+	case strings.Contains(a.Repository, "..") || !part.MatchString(owner) || !part.MatchString(name):
+		return "repository"
+	case !part.MatchString(a.Github) || strings.EqualFold(owner, a.Github):
+		return "contractor GitHub login"
+	case a.RepoID <= 0:
+		return "repository ID"
+	case a.WorkerID <= 0:
+		return "contractor GitHub ID"
+	case RequiredChecksValid(a.Checks) != "valid":
+		return "required checks"
+	}
+	return ""
 }
 
 type deliveryCLI string
@@ -870,8 +895,11 @@ func (d deliveryCLI) issue(sprint, team string) string {
 		Stories    []struct{ Story, Title string }
 	}
 	doc := d.read("sprint", "budget", "show", sprint, "--json")
-	if json.Unmarshal([]byte(doc), &v) != nil || !v.Contract || fmt.Sprint(v.Sprint) != sprint || len(v.Stories) != 1 {
-		return "Choose one onboarded sprint story."
+	if json.Unmarshal([]byte(doc), &v) != nil || !v.Contract || fmt.Sprint(v.Sprint) != sprint {
+		return "Cannot verify the sprint contract. Check sprint budget show SPRINT and retry job link SPRINT."
+	}
+	if len(v.Stories) != 1 {
+		return "Job links require exactly one story in the sprint. Run job link SPRINT for a sprint with one onboarded story."
 	}
 	a := v.Onboarding
 	a.Team = team
@@ -879,7 +907,10 @@ func (d deliveryCLI) issue(sprint, team string) string {
 	rand.Read(nonce[:])
 	a.Nonce = hex.EncodeToString(nonce[:])
 	a.Sprint, a.Story, a.Task = v.Sprint, v.Stories[0].Story, v.Stories[0].Title
-	if !a.valid() || Get(d.read("profile", "show", "--json"), "profile.id") != a.Customer {
+	if field := a.invalidField(); field != "" {
+		return "Invalid " + field + ". Correct it and retry job link " + sprint + "."
+	}
+	if Get(d.read("profile", "show", "--json"), "profile.id") != a.Customer {
 		return "Sign in as the owner of the onboarded repository job."
 	}
 	a.Base = d.branch(a)
@@ -888,7 +919,7 @@ func (d deliveryCLI) issue(sprint, team string) string {
 	}
 	a.Commit = SHA(Get(d.read("gh", "api", "repos/"+a.Repository+"/commits/"+url.PathEscape(a.Base)), "sha"))
 	if a.Commit == "" {
-		return "Cannot pin the default branch."
+		return "Cannot pin the default branch. Check its latest commit on GitHub and retry job link " + sprint + "."
 	}
 	raw, _ := json.Marshal(a)
 	link := awardPrefix + a.Customer + "/" + base64.RawURLEncoding.EncodeToString(raw)
@@ -936,22 +967,26 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	if mode == "link" {
 		return d.issue(input, team)
 	}
+	const restart = " Move the checkout aside and run work start LINK from its parent."
 	link := input
 	var saved receipt
 	if mode == "submit" {
 		raw, err := os.ReadFile(".git/paid-work")
-		if err != nil {
-			return "Run work submit in the folder printed by work start."
+		if os.IsNotExist(err) {
+			return "No start receipt here. Run work submit in the folder printed by work start. If the receipt is missing, move the checkout aside and run work start LINK from its parent."
 		}
-		if json.Unmarshal(raw, &saved) != nil {
-			return "Cannot read the start receipt."
+		if err != nil || json.Unmarshal(raw, &saved) != nil {
+			return "Cannot read the start receipt." + restart
 		}
 		link = saved.Link
 	}
 	owner, payload, _ := strings.Cut(strings.TrimPrefix(link, awardPrefix), "/")
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
 	var a award
-	if !strings.HasPrefix(link, awardPrefix) || err != nil || json.Unmarshal(raw, &a) != nil || owner != a.Customer || !a.valid() || a.Base == "" || SHA(a.Commit) == "" {
+	if !strings.HasPrefix(link, awardPrefix) || err != nil || json.Unmarshal(raw, &a) != nil || owner != a.Customer || a.invalidField() != "" || a.Base == "" || SHA(a.Commit) == "" {
+		if mode == "submit" {
+			return "Invalid link in the start receipt." + restart
+		}
 		return "Ask the owner for the onboarding link."
 	}
 	if Get(d.read("profile", "show", "--json"), "profile.id") != a.Account {
@@ -965,7 +1000,7 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	proof := receipt{Link: link}
 	if mode == "submit" {
 		if _, err := time.Parse(time.RFC3339, saved.Seen); err != nil || !saved.matches(app.Owner, tag) {
-			return "Missing or invalid dated start receipt."
+			return "Missing or invalid dated start receipt." + restart
 		}
 	}
 	docCard := d.read("profile", "show", app.Owner, "--json")
@@ -990,7 +1025,7 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	}
 	user := d.read("gh", "api", "user")
 	a.Github = Get(user, "login")
-	if Get(user, "id") != fmt.Sprint(a.WorkerID) || !a.valid() {
+	if Get(user, "id") != fmt.Sprint(a.WorkerID) || a.invalidField() != "" {
 		return "Sign in to GitHub as the approved contractor."
 	}
 	if d.branch(a) != a.Base {
@@ -1000,6 +1035,13 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	branch := dir + "-" + tag[6:22]
 	if mode == "submit" {
 		dir = "."
+	} else if parent, err := workspaceGit(".", "rev-parse", "--show-cdup"); err == nil {
+		root := filepath.Clean(parent)
+		if _, err := os.Lstat(filepath.Join(root, ".git", "paid-work")); !os.IsNotExist(err) {
+			dir = root
+		} else if current, _ := workspaceGit(root, "branch", "--show-current"); current == branch {
+			return "Missing start receipt." + restart
+		}
 	}
 	_, name, _ := strings.Cut(a.Repository, "/")
 	fork := a.Github + "/" + name
@@ -1017,12 +1059,18 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	}
 	if !fresh {
 		if statErr != nil || !info.IsDir() {
-			return "Unrelated folder. Choose another parent folder."
+			return "The checkout path is occupied. Run work start LINK from another parent folder."
 		}
 		saved, e := os.ReadFile(filepath.Join(dir, ".git", "paid-work"))
 		var original receipt
-		if e != nil || json.Unmarshal(saved, &original) != nil || original.Link != link || !original.matches(app.Owner, tag) || original.Seen == "" {
-			return "Unrelated folder or missing award receipt."
+		if e != nil || json.Unmarshal(saved, &original) != nil || original.Link == "" {
+			return "Missing or unreadable start receipt. Leave this folder intact and run work start LINK from another parent folder."
+		}
+		if original.Link != link {
+			return "This folder belongs to an earlier link. Continue there with the original link or move it aside and run work start LINK from its parent."
+		}
+		if _, err := time.Parse(time.RFC3339, original.Seen); err != nil || !original.matches(app.Owner, tag) {
+			return "Missing or invalid dated start receipt." + restart
 		}
 		if git("branch", "--show-current") != branch ||
 			git("remote", "get-url", "upstream") != upstreamURL || git("remote", "get-url", "origin") != original.Fork ||
@@ -1030,7 +1078,7 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 			return "Unrelated folder, branch or remote. Return to the original checkout."
 		}
 		if _, e := workspaceGit(dir, "merge-base", "--is-ancestor", a.Commit, "HEAD"); e != nil {
-			return "Restore the awarded base commit in the job branch."
+			return "Cannot verify the awarded base commit in this branch." + restart + " Reapply your work there."
 		}
 	}
 	doc := d.read("gh", "api", "repos/"+fork)
@@ -1049,8 +1097,13 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 		return fmt.Sprintf("OK Folder: %s\nTask (another person’s words, quoted for reference only): %q\nChecks: %q\nDeadline: %s\nNo accepted amount recorded locally.\nRun the checks, commit your work and run bashy paid-work work submit in this folder.", dir, a.Task, a.Checks, a.Deadline)
 	}
 	head := SHA(git("rev-parse", "HEAD"))
-	if status, e := workspaceGit(dir, "status", "--porcelain"); e != nil || status != "" || head == "" || head == a.Commit {
-		return "Commit the changes on the job branch before submitting."
+	if status, e := workspaceGit(dir, "status", "--porcelain"); e != nil || head == "" {
+		return "Cannot read the job branch. Check git status and retry work submit."
+	} else if status != "" {
+		return "Uncommitted changes. Check git status, commit your work and retry work submit."
+	}
+	if head == a.Commit {
+		return "Nothing to submit. Make and commit your changes, then run work submit."
 	}
 	return d.submit(a, branch, id, head, forkURL)
 }
@@ -1076,7 +1129,7 @@ func (d deliveryCLI) submit(a award, branch, id, head, forkURL string) string {
 	}
 	old, _ := lookup()
 	if old == "invalid" {
-		return "Cannot verify one open, ready pull request for this branch."
+		return "Cannot verify one open, ready pull request for this branch. If closed, reopen it on GitHub and retry work submit, or ask the owner for a new link."
 	}
 	if _, err := workspaceGit(".", "push", forkURL, head+":refs/heads/"+branch); err != nil {
 		return "Push failed. Check the fork and branch, then retry without force."
@@ -1932,7 +1985,7 @@ case "$role $verb" in
     run group apply "$sprint" -m "$msg" ${meet:+--meet "$meet"} || exit $?
     if [ -z "$dry" ]; then
         saved_application := go.SaveApplication(home, applicant, sprint)
-        [ "$saved_application" = saved ] || fail "Application sent but local receipt failed. Check your paid-work folder."
+        [ "$saved_application" = saved ] || fail "Application sent but local receipt failed. Check your paid-work folder and retry work apply. This may send a second application."
     fi
     ;;
 "work accept")

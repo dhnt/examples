@@ -84,7 +84,6 @@ esac
 	if err := os.MkdirAll(r.home+"/.bashy/paid-work/jobs", 0700); err != nil {
 		t.Fatal(err)
 	}
-	write(".bashy/paid-work/jobs/42.env", "job_team=crew\n")
 	r.state = "owner"
 	r.budget = `{"sprint":42,"contract":true,"min_cents":1234567,"stories":[{"story":"abcdef123456","title":"Fix display\u001b"}],"onboarding":{"customer":"owner","account":"worker","repository":"org/project","repository_id":5,"github":"previous","github_id":7,"checks":"unit@9","deadline":"2099-01-01T00:00:00Z","circle":"team","stories":{"abcdef123456":"digest"}}}`
 	run := func(ok bool, args ...string) string {
@@ -95,6 +94,17 @@ esac
 		}
 		return out
 	}
+	write(".bashy/paid-work/jobs/42.env", "job_team='my crew'\n")
+	if out := run(false, "job", "link", "42"); !strings.Contains(out, "team name") || !strings.Contains(out, "job link 42") {
+		t.Fatal(out)
+	}
+	write(".bashy/paid-work/jobs/42.env", "job_team=crew\n")
+	budget := r.budget
+	r.budget = strings.Replace(budget, `"stories":[`, `"stories":[{"story":"other"},`, 1)
+	if out := run(false, "job", "link", "42"); !strings.Contains(out, "exactly one story") {
+		t.Fatal(out)
+	}
+	r.budget = budget
 	out := run(true, "job", "link", "42")
 	var link, tag string
 	for _, v := range strings.Fields(out) {
@@ -199,10 +209,27 @@ esac
 	if err != nil || !strings.Contains(string(proof), link) || !strings.Contains(string(proof), tag) || !strings.Contains(string(proof), "Seen") {
 		t.Fatal("no dated card receipt")
 	}
+	r.dir = filepath.Join(r.home, dir)
+	if out := run(false, "work", "submit"); !strings.Contains(out, "Nothing to submit") {
+		t.Fatal(out)
+	}
+	r.dir = r.home
 	write(dir+"/draft", "keep")
 	start(true)
 	r.dir = r.home + "/" + dir
-	run(false, "work", "submit")
+	out = start(true)
+	if _, err := os.Lstat(filepath.Join(r.dir, dir)); !os.IsNotExist(err) {
+		t.Fatal("work start nested a checkout")
+	}
+	if !strings.Contains(out, "Folder: .\n") || !strings.Contains(out, "Fix display") || !strings.Contains(out, "unit@9") || !strings.Contains(out, "2099") {
+		t.Fatal(out)
+	}
+	if draft, _ := os.ReadFile(filepath.Join(r.dir, "draft")); string(draft) != "keep" {
+		t.Fatal("lost draft")
+	}
+	if out := run(false, "work", "submit"); !strings.Contains(out, "Uncommitted changes") {
+		t.Fatal(out)
+	}
 	git(r.dir, "add", "draft")
 	commit(r.dir)
 	var saved struct{ Seen string }
@@ -225,6 +252,11 @@ esac
 	r.scenario = "hidden"
 	path := dir + "/.git/paid-work"
 	remove(path)
+	r.scenario = tag
+	if out := start(false); !strings.Contains(out, "Missing start receipt") {
+		t.Fatal(out)
+	}
+	r.scenario = "hidden"
 	run(false, "work", "submit", "--after-withdrawal")
 	for _, invalid := range []string{strings.Replace(string(proof), saved.Seen, "invalid", 1), strings.Replace(string(proof), tag, "other", 1)} {
 		write(path, invalid)
