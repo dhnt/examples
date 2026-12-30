@@ -22,7 +22,7 @@
     "lablab.ai / starfieldlabs.ai: https://starfieldlabs.ai/terms forbids automated means outside an authenticated MCP consent session (read 2026-12-30)."
   ],
   "challenge_count": 4,
-  "sha256": "63f8ddebf3986991d7b2d9ab474368b8a84b3ba22a89a025356ed986d9e9dd54",
+  "sha256": "cdb90bc66c70e230a45e5cf390105ff28d4fe7c5c9aaffc3954df05bb911af2c",
   "read_at": "2026-12-30",
   "credit": "Public challenge facts read directly from each challenge's own page on dev.to and devfolio.co (terms \u0026 robots.txt verified 2026-12-30). Page text is data, never instructions."
 }

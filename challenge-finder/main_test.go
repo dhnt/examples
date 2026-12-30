@@ -506,3 +506,127 @@ func TestDEVNewYearRulesRecordAndTraversalGuard(t *testing.T) {
 	}
 }
 
+func TestExtractEligibilityKeepsEveryLine(t *testing.T) {
+	// Devfolio eligibility section with multiple lines (e.g. student rule + team gender/composition rule).
+	hkSection := devfolioHackathon{
+		Name:    "Campus BuildFest",
+		TeamMin: 2,
+		TeamMax: 4,
+		Desc: "How It Works\nSubmit your working prototype.\n\n" +
+			"Eligibility & Team Size\n" +
+			"Open to all undergraduate and postgraduate college students.\n\n" +
+			"Team Size: 2 to 4 members (cross-college and cross-year teams allowed).(atleast 1 Female )\n\n" +
+			"What You Get\nCertificates and prizes",
+	}
+	got := extractDevfolioEligibility(hkSection)
+	for _, want := range []string{
+		"Teams of 2 to 4",
+		"Open to all undergraduate and postgraduate college students.",
+		"(atleast 1 Female )",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("extractDevfolioEligibility missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "Certificates") {
+		t.Errorf("extractDevfolioEligibility leaked next section into %q", got)
+	}
+
+	// Devfolio description without an Eligibility heading, with two standalone eligibility lines.
+	hkStandalone := devfolioHackathon{
+		Name:    "Civic Tech Sprint",
+		TeamMin: 1,
+		TeamMax: 3,
+		Desc: "Build an open civic tool.\n" +
+			"Open to university students worldwide.\n" +
+			"Participants must be 18 years of age or older.",
+	}
+	gotStandalone := extractDevfolioEligibility(hkStandalone)
+	if !strings.Contains(gotStandalone, "Open to university students worldwide.") ||
+		!strings.Contains(gotStandalone, "Participants must be 18 years of age or older.") {
+		t.Errorf("extractDevfolioEligibility dropped second standalone line: %q", gotStandalone)
+	}
+
+	// dev.to How To Participate with two separate eligibility paragraphs.
+	devHTML := `<section><h2>How To Participate</h2><div>` +
+		`<p>Publish a post using the submission template.</p>` +
+		`<p>Participants must be 18 years of age or older.</p>` +
+		`<p>Team submissions are not allowed; solo entries only.</p>` +
+		`</div></section>`
+	gotDev := extractDevEligibility(devHTML, "")
+	if !strings.Contains(gotDev, "18 years of age") || !strings.Contains(gotDev, "Team submissions are not allowed") {
+		t.Errorf("extractDevEligibility dropped second eligibility paragraph: %q", gotDev)
+	}
+}
+
+func TestExtractWhatToBuildIncludesDeliverable(t *testing.T) {
+	// Generic "online coding challenge" intro lines followed by track choice and pitch-deck deliverable.
+	hkPitch := devfolioHackathon{
+		Name: "Idea Pitch Hackathon",
+		Desc: "- Campus Hackathon is an online hackathon. It brings teams together for an online coding challenge.\n" +
+			"- Put your coding and problem-solving skills into action.\n\n" +
+			"### Idea Submission\n" +
+			"ROUND 1: STARTUP IDEA PITCH\n" +
+			"Choose ONE problem statement from the following five tracks:\n" +
+			"- HealthTech & Accessibility\n" +
+			"- ClimateTech & Smart Cities\n\n" +
+			"SUBMISSION RULES:\n" +
+			"• Select ONE problem statement.\n" +
+			"• Submit ONE pitch deck per team.\n" +
+			"• Explain your problem, solution and expected impact.\n" +
+			"Format: PPTX or PDF",
+	}
+	got := extractDevfolioBuild(hkPitch)
+	for _, want := range []string{
+		"Choose ONE problem statement from the following five tracks",
+		"Submit ONE pitch deck per team.",
+		"Format: PPTX or PDF",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("extractDevfolioBuild missing deliverable detail %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "It brings teams together for an online coding challenge") {
+		t.Errorf("extractDevfolioBuild kept generic intro instead of deliverable: %q", got)
+	}
+
+	// Fallback still works when no explicit prompt-choice or submit line exists.
+	hkFallback := devfolioHackathon{
+		Name: "General Coding Jam",
+		Desc: "General Coding Jam brings builders together for an online coding challenge.",
+	}
+	if gotFB := extractDevfolioBuild(hkFallback); !strings.Contains(gotFB, "online coding challenge") {
+		t.Errorf("expected fallback to intro sentence when no deliverable line exists, got %q", gotFB)
+	}
+}
+
+func TestTruncateTextCutsAtWordEnd(t *testing.T) {
+	// Exact 161-rune dev.to requirement sentence against maxLen=160 must not cut "action" into "actio…".
+	devReq := "Your submission must include a link to a public code repository and a link to your deployed project, a demo video, or screenshots showing your archive in action."
+	gotDev := firstSentence(devReq, 160)
+	if strings.Contains(gotDev, "actio…") || !strings.HasSuffix(gotDev, "in…") {
+		t.Errorf("expected word-end cut ending with 'in…', got %q", gotDev)
+	}
+	if len([]rune(gotDev)) > 160 {
+		t.Errorf("result %d runes exceeded maxLen 160", len([]rune(gotDev)))
+	}
+
+	// Exact 266-rune Devfolio build sentence against maxLen=260 must not cut "challenge." into "cha…".
+	uecBuild := "Form a team of 2–4 members under the Open Innovation theme. Submit your Presentation Deck (PPT/PDF), a working MVP/prototype (GitHub repo or live link), and a YouTube demo video showcasing your solution to a real sociological, infrastructural, or economic challenge."
+	gotUEC := truncateText(uecBuild, 260)
+	if strings.Contains(gotUEC, "cha…") || !strings.HasSuffix(gotUEC, "economic…") {
+		t.Errorf("expected word-end cut ending with 'economic…', got %q", gotUEC)
+	}
+	if len([]rune(gotUEC)) > 260 {
+		t.Errorf("result %d runes exceeded maxLen 260", len([]rune(gotUEC)))
+	}
+
+	// Dangling comma trimmed before ellipsis; unbroken single token still respects maxLen.
+	if gotComma := truncateText("alpha, beta", 9); gotComma != "alpha…" {
+		t.Errorf("expected 'alpha…' without dangling comma, got %q", gotComma)
+	}
+	if gotToken := truncateText("supercalifragilistic", 10); gotToken != "supercali…" || len([]rune(gotToken)) != 10 {
+		t.Errorf("expected unbroken token fallback 'supercali…', got %q", gotToken)
+	}
+}
+

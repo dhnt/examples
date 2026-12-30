@@ -2,7 +2,7 @@
   {
     "name": "DEV New Year Challenge",
     "site": "dev.to",
-    "what_to_build": "Build Your 2026 Archive: Your mandate is to build a personal archive of your 2026 (Your submission must include a link to a public code repository and a link to your deployed project, a demo video, or screenshots showing your archive in actio…); Write About Your Goals for 2027: Your mandate is to publish a post about your goals for 2027",
+    "what_to_build": "Build Your 2026 Archive: Your mandate is to build a personal archive of your 2026 (Your submission must include a link to a public code repository and a link to your deployed project, a demo video, or screenshots showing your archive in…); Write About Your Goals for 2027: Your mandate is to publish a post about your goals for 2027",
     "end": "January 17, 2027 at 11:59 PM PST",
     "end_at": "2027-01-17T23:59:00-08:00",
     "prize": "$1,000 prize pool; Four winners: $100 USD each; Three winners (one per category): $100 USD each; Three winners: $100 USD each",
@@ -31,11 +31,11 @@
   {
     "name": "UEC BuildFest Hackathon 2027",
     "site": "devfolio.co",
-    "what_to_build": "Form a team of 2–4 members under the Open Innovation theme. Submit your Presentation Deck (PPT/PDF), a working MVP/prototype (GitHub repo or live link), and a YouTube demo video showcasing your solution to a real sociological, infrastructural, or economic cha…",
+    "what_to_build": "Form a team of 2–4 members under the Open Innovation theme. Submit your Presentation Deck (PPT/PDF), a working MVP/prototype (GitHub repo or live link), and a YouTube demo video showcasing your solution to a real sociological, infrastructural, or economic…",
     "end": "2027-01-15 23:59 IST (Asia/Calcutta); registration closes 2027-01-03 23:59 IST",
     "end_at": "2027-01-15T23:59:00+05:30",
     "prize": "Prize pool \u0026 partner track rewards; Developer tool credits \u0026 swags; Official verifiable digital certificates powered by Give My Certificate (exact cash amount not found)",
-    "who_may_enter": "Teams of 2 to 4; Open to all undergraduate and postgraduate college students.",
+    "who_may_enter": "Teams of 2 to 4; Open to all undergraduate and postgraduate college students.; Team Size: 2 to 4 members (cross-college and cross-year teams allowed).(atleast 1 Female )",
     "ai_help": "AI-assisted development tools are permitted as development aids, subject to the event's responsible-use requirements.",
     "link": "https://uec-buildfest.devfolio.co/overview",
     "date_read": "2026-12-30",
@@ -46,7 +46,7 @@
   {
     "name": "SKYVEX'27",
     "site": "devfolio.co",
-    "what_to_build": "SKYVEX'26 is an online hackathon organized by student council TIT (Technocrats Institute of Technology). It brings teams together for an online coding challenge.",
+    "what_to_build": "Choose ONE problem statement from the following five tracks; Submit ONE pitch deck per team.; Format: PPTX or PDF",
     "end": "2027-01-10 00:00 IST (Asia/Calcutta)",
     "end_at": "2027-01-10T00:00:00+05:30",
     "prize": "100,000 INR",

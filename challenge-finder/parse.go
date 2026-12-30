@@ -450,12 +450,20 @@ func extractDevPrize(cleanBody, cleanRules string) string {
 
 func extractDevEligibility(cleanBody, cleanRules string) string {
 	if m := reDevHowParticipate.FindStringSubmatch(cleanBody); len(m) == 2 {
+		var parts []string
+		seen := make(map[string]bool)
 		for _, pm := range reDevPara.FindAllStringSubmatch(m[1], -1) {
 			pt := htmlToText(pm[1])
 			low := strings.ToLower(pt)
-			if strings.Contains(low, "participants must") || strings.Contains(low, "years of age") || strings.Contains(low, "team submissions") || strings.Contains(low, "eligible") {
-				return truncateText(pt, 240)
+			if strings.Contains(low, "participants must") || strings.Contains(low, "years of age") || strings.Contains(low, "team submissions") || strings.Contains(low, "open only to") || strings.Contains(low, "eligible") {
+				if !seen[low] {
+					seen[low] = true
+					parts = append(parts, pt)
+				}
 			}
+		}
+		if len(parts) > 0 {
+			return truncateText(strings.Join(parts, "; "), 240)
 		}
 	}
 	if m := reDevRulesEligibility.FindStringSubmatch(cleanRules); len(m) >= 2 {
@@ -682,9 +690,56 @@ func formatDevfolioEnd(endsAt, regEndsAt, tzName string) (string, string) {
 
 func extractDevfolioBuild(hk devfolioHackathon) string {
 	lines := splitLines(hk.Desc)
+	var taskParts []string
+	seen := make(map[string]bool)
+	hasChoice := false
+	hasDeliverable := false
+	hasFormatMention := false
+	addTask := func(raw string) {
+		c := strings.TrimRight(cleanPlainText(raw), ":")
+		c = strings.TrimSpace(c)
+		if c == "" {
+			return
+		}
+		lc := strings.ToLower(c)
+		if !seen[lc] {
+			seen[lc] = true
+			taskParts = append(taskParts, c)
+		}
+	}
 	for _, line := range lines {
 		low := strings.ToLower(line)
-		if strings.Contains(low, "submit ") || strings.Contains(low, "choose one problem") || strings.Contains(low, "build ") || strings.Contains(low, "online coding challenge") {
+		isChoice := strings.HasPrefix(low, "choose ") || strings.Contains(low, "choose one problem") || (!hasChoice && strings.HasPrefix(low, "select one problem"))
+		isImperativeBuild := strings.HasPrefix(low, "build ") || strings.HasPrefix(low, "create ") || strings.HasPrefix(low, "develop ")
+		isDeliverable := strings.Contains(low, "submit ") || strings.HasPrefix(low, "deliverable:") || strings.HasPrefix(low, "deliverables:")
+		if isChoice {
+			hasChoice = true
+			addTask(line)
+			continue
+		}
+		if isDeliverable {
+			hasDeliverable = true
+			if strings.Contains(low, "ppt") || strings.Contains(low, "pdf") || strings.Contains(low, "format") {
+				hasFormatMention = true
+			}
+			addTask(line)
+			continue
+		}
+		if isImperativeBuild {
+			addTask(line)
+			continue
+		}
+		if hasDeliverable && !hasFormatMention && strings.HasPrefix(low, "format:") {
+			hasFormatMention = true
+			addTask(line)
+		}
+	}
+	if len(taskParts) > 0 {
+		return truncateText(strings.Join(taskParts, "; "), 260)
+	}
+	for _, line := range lines {
+		low := strings.ToLower(line)
+		if strings.Contains(low, "build ") || strings.Contains(low, "online coding challenge") {
 			return truncateText(cleanPlainText(line), 260)
 		}
 	}
@@ -727,23 +782,96 @@ func extractDevfolioPrize(hk devfolioHackathon, val float64, curr string) string
 
 func extractDevfolioEligibility(hk devfolioHackathon) string {
 	var parts []string
+	seen := make(map[string]bool)
+	addPart := func(raw string) {
+		c := cleanPlainText(raw)
+		if c == "" {
+			return
+		}
+		lc := strings.ToLower(c)
+		if !seen[lc] {
+			seen[lc] = true
+			parts = append(parts, c)
+		}
+	}
 	switch {
 	case hk.TeamMin == 1 && hk.TeamMax == 1:
-		parts = append(parts, "Solo only (1 person)")
+		addPart("Solo only (1 person)")
 	case hk.TeamMin >= 1 && hk.TeamMax >= hk.TeamMin:
-		parts = append(parts, fmt.Sprintf("Teams of %d to %d", hk.TeamMin, hk.TeamMax))
+		addPart(fmt.Sprintf("Teams of %d to %d", hk.TeamMin, hk.TeamMax))
 	}
+	inEligSection := false
 	for _, line := range splitLines(hk.Desc) {
 		low := strings.ToLower(line)
-		if strings.HasPrefix(low, "open to ") || strings.Contains(low, "college students") || strings.Contains(low, "eligible") {
-			parts = append(parts, cleanPlainText(line))
-			break
+		if isEligibilityHeading(low) {
+			inEligSection = true
+			continue
+		}
+		if inEligSection {
+			if isOtherSectionHeading(low) {
+				inEligSection = false
+			} else {
+				addPart(line)
+				continue
+			}
+		}
+		if isStandaloneEligibilityLine(low) {
+			addPart(line)
 		}
 	}
 	if len(parts) == 0 {
 		return "not found"
 	}
 	return truncateText(strings.Join(parts, "; "), 240)
+}
+
+func isEligibilityHeading(low string) bool {
+	return low == "eligibility" ||
+		low == "eligibility criteria" ||
+		low == "eligibility & team size" ||
+		low == "eligibility and team size" ||
+		low == "who can participate" ||
+		low == "who can apply" ||
+		low == "who may enter" ||
+		(strings.HasPrefix(low, "eligibility") && !strings.Contains(low, ":") && !strings.Contains(low, ".") && len(low) <= 45) ||
+		((strings.HasPrefix(low, "who can ") || strings.HasPrefix(low, "who may ")) && !strings.Contains(low, ".") && len(low) <= 45)
+}
+
+func isOtherSectionHeading(low string) bool {
+	if isEligibilityHeading(low) {
+		return false
+	}
+	for _, p := range []string{
+		"how it works", "what you get", "prizes", "prize pool",
+		"tracks", "themes", "problem statement", "submission",
+		"judging", "evaluation", "schedule", "timeline", "key dates",
+		"important dates", "format", "rules", "guidelines",
+		"faq", "contact", "organizer", "sponsor", "about", "phase ", "round ",
+	} {
+		if low == p || (strings.HasPrefix(low, p) && !strings.Contains(low, ".") && len(low) <= 50) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStandaloneEligibilityLine(low string) bool {
+	if isEligibilityHeading(low) || isOtherSectionHeading(low) {
+		return false
+	}
+	return strings.HasPrefix(low, "open to ") ||
+		strings.HasPrefix(low, "open only to ") ||
+		strings.HasPrefix(low, "eligibility:") ||
+		strings.HasPrefix(low, "team size:") ||
+		strings.HasPrefix(low, "team composition:") ||
+		strings.HasPrefix(low, "participants must ") ||
+		strings.Contains(low, "college students") ||
+		strings.Contains(low, "university students") ||
+		strings.Contains(low, "eligible") ||
+		strings.Contains(low, "at least 1 ") ||
+		strings.Contains(low, "atleast 1 ") ||
+		strings.Contains(low, "cross-college") ||
+		strings.Contains(low, "years of age")
 }
 
 var reWholeWordAI = regexp.MustCompile(`(?i)\b(?:AI|AI-assisted|AI-generated|generative\s+AI)\b`)
@@ -809,7 +937,40 @@ func truncateText(s string, maxLen int) string {
 	if len(runes) <= maxLen {
 		return s
 	}
-	return strings.TrimSpace(string(runes[:maxLen-1])) + "…"
+	if maxLen <= 0 {
+		return ""
+	}
+	if maxLen == 1 {
+		return "…"
+	}
+	limit := maxLen - 1
+	cut := 0
+	if unicode.IsSpace(runes[limit]) || (isWordEndPunct(runes[limit]) && (limit+1 == len(runes) || unicode.IsSpace(runes[limit+1]))) {
+		cut = limit
+	} else {
+		for i := limit - 1; i > 0; i-- {
+			if unicode.IsSpace(runes[i]) {
+				cut = i
+				break
+			}
+		}
+	}
+	if cut > 0 {
+		trimmed := strings.TrimRight(string(runes[:cut]), " \t\r\n,;:-–—(")
+		if trimmed != "" {
+			return trimmed + "…"
+		}
+	}
+	return strings.TrimSpace(string(runes[:limit])) + "…"
+}
+
+func isWordEndPunct(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', ')':
+		return true
+	default:
+		return false
+	}
 }
 
 func formatIntCommas(n int64) string {
