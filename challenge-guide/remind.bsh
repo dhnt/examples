@@ -1,0 +1,616 @@
+#!/usr/bin/env -S bashy --bashsharp
+# remind — tell the person about challenge due dates in time, and say
+# plainly when a reminder cannot arrive.
+#
+# Dates come from rules.json (schema challenge-rules-1: ends,
+# winners_on) plus a small state file (schema challenge-guide-state-1:
+# own ready_on date, stage, submitted, sent). One run is one tick:
+# check the schedule engine and the notify route first, then send each
+# due reminder exactly once (ready date, 3 days and 1 day before the
+# deadline, result day), in plain words with the time left in the
+# person's own time zone and the one next step. Run it by hand or let
+# bashy schedule run it. It never starts a service, never changes a
+# route, and offers a calendar file (--ics) as the second way.
+#
+#   bashy --bashsharp remind.bsh --rules rules.json --state state.json
+#   bashy --bashsharp remind.bsh --rules rules.json --state state.json --ics dates.ics
+#
+# Exit 0 when nothing is due or all due reminders were sent (or
+# previewed), 1 when a due reminder could not be sent, 2 on bad input.
+# The full rules are in CONTRACT.md (R-01 to R-11).
+
+~~~skill as guide
+---
+name: challenge-remind
+description: Remind a person about challenge due dates (own ready date, 3 days and 1 day before the deadline, result day) from a challenge-rules-1 rules.json plus a small state file. Checks the schedule engine and notify route first and says plainly when a reminder cannot arrive; offers a calendar file as the second way. Use when entering an online challenge and the dates must not slip, or to check on demand what is due next.
+metadata:
+  requires: "has=bashy"
+---
+# challenge-remind — due dates that reach the person
+
+```sh
+bashy --bashsharp remind.bsh --rules rules.json --state state.json
+bashy schedule add --every 1h --name challenge-remind -- \
+  bashy --bashsharp /path/to/remind.bsh --rules /path/to/rules.json --state /path/to/state.json
+```
+
+- `--rules FILE` is the finder's record for the challenge; `--state
+  FILE` is the guide's small file (`ready_on`, `stage`, `submitted`,
+  `sent`). Reminders stop once `submitted` is true; the result day
+  stays.
+- Every run checks first whether a reminder can arrive at all: the
+  schedule engine (`bashy schedule list --json`) and a selected,
+  available notify route (`bashy notify routes --json`). When it
+  cannot, the run says so in plain words. It never starts a service
+  or changes a route.
+- `--ics FILE` (`-` for stdout) writes the same dates as a calendar
+  file — the second way when no notification can arrive.
+- `--dry-run` previews, `--json` prints one machine-readable object,
+  `--now RFC3339` and `--tz ZONE` set the clock and the person's zone
+  (tests use them with `REMIND_BASHY_BIN`, a stand-in for the schedule
+  and notify calls, so nothing real is ever sent).
+~~~
+
+~~~go as go
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type rulesDoc struct {
+	Schema    string `json:"schema"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Ends      string `json:"ends"`
+	WinnersOn string `json:"winners_on"`
+}
+
+type stateDoc struct {
+	Schema    string   `json:"schema"`
+	ReadyOn   string   `json:"ready_on"`
+	Stage     string   `json:"stage"`
+	Submitted bool     `json:"submitted"`
+	Sent      []string `json:"sent"`
+}
+
+type reminder struct {
+	ID      string `json:"id"`
+	What    string `json:"what"`
+	At      string `json:"at,omitempty"`
+	Left    string `json:"left,omitempty"`
+	Action  string `json:"action"`
+	Next    string `json:"next"`
+	Message string `json:"message,omitempty"`
+	Problem string `json:"problem,omitempty"`
+	when    time.Time
+	hasWhen bool
+}
+
+func clean(s string) string {
+	r := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+	return strings.TrimSpace(r.Replace(s))
+}
+
+func loadRules(path string) (*rulesDoc, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read rules: %w", err)
+	}
+	var d rulesDoc
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, fmt.Errorf("rules file is not JSON: %w", err)
+	}
+	if d.Schema != "challenge-rules-1" {
+		return nil, fmt.Errorf("want schema challenge-rules-1, got %q", d.Schema)
+	}
+	d.Name = clean(d.Name)
+	if d.Name == "" {
+		d.Name = "the challenge"
+	}
+	return &d, nil
+}
+
+func loadState(path string) (*stateDoc, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read state: %w", err)
+	}
+	var d stateDoc
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, fmt.Errorf("state file is not JSON: %w", err)
+	}
+	if d.Schema != "" && d.Schema != "challenge-guide-state-1" {
+		return nil, fmt.Errorf("want schema challenge-guide-state-1, got %q", d.Schema)
+	}
+	return &d, nil
+}
+
+func zone(tzName string) (*time.Location, string, error) {
+	if tzName == "" {
+		return time.Local, time.Local.String(), nil
+	}
+	loc, err := time.LoadLocation(tzName)
+	if err != nil {
+		return nil, "", fmt.Errorf("unknown time zone %q", tzName)
+	}
+	return loc, tzName, nil
+}
+
+func clock(nowStr string) (time.Time, error) {
+	if nowStr == "" {
+		return time.Now(), nil
+	}
+	t, err := time.Parse(time.RFC3339, nowStr)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("--now must be RFC 3339, got %q", nowStr)
+	}
+	return t, nil
+}
+
+// dayAt parses a YYYY-MM-DD date as 09:00 in loc; an RFC 3339 value is
+// taken as the instant itself.
+func dayAt(s string, loc *time.Location) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if d, err := time.ParseInLocation("2006-01-02", s, loc); err == nil {
+		return time.Date(d.Year(), d.Month(), d.Day(), 9, 0, 0, 0, loc), true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func daysBetween(from, to time.Time, loc *time.Location) int {
+	a := from.In(loc)
+	b := to.In(loc)
+	da := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, time.UTC)
+	db := time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
+	return int(db.Sub(da).Hours() / 24)
+}
+
+func leftWords(now, at time.Time, loc *time.Location) string {
+	switch d := daysBetween(now, at, loc); {
+	case d == 0:
+		return "today"
+	case d == 1:
+		return "tomorrow"
+	case d == -1:
+		return "yesterday"
+	case d > 1:
+		return fmt.Sprintf("in %d days", d)
+	default:
+		return fmt.Sprintf("%d days ago", -d)
+	}
+}
+
+func nextStep(stage, id string) string {
+	switch id {
+	case "winners":
+		return "look at the result, then write the look-back note"
+	case "ends-1d":
+		return "submit today (only you can publish)"
+	}
+	switch stage {
+	case "rules":
+		return "read the rules and check who may enter"
+	case "idea":
+		return "pick one of the three ideas"
+	case "plan":
+		return "set the dates in the plan"
+	case "build":
+		return "build and test the entry"
+	case "demo":
+		return "record the demo"
+	case "write":
+		return "draft the post in the site template"
+	case "validate":
+		return "run the validator and fix what it names"
+	case "submit":
+		return "submit the entry (only you can publish)"
+	case "look back":
+		return "write the look-back note"
+	}
+	return "run the validator, then submit"
+}
+
+const whenFmt = "Mon 2 Jan 2006, 15:04 MST"
+
+func build(rulesPath, statePath, nowStr, tzName string) (*rulesDoc, *stateDoc, []reminder, string, time.Time, error) {
+	rules, err := loadRules(rulesPath)
+	if err != nil {
+		return nil, nil, nil, "", time.Time{}, err
+	}
+	state, err := loadState(statePath)
+	if err != nil {
+		return nil, nil, nil, "", time.Time{}, err
+	}
+	loc, tzLabel, err := zone(tzName)
+	if err != nil {
+		return nil, nil, nil, "", time.Time{}, err
+	}
+	now, err := clock(nowStr)
+	if err != nil {
+		return nil, nil, nil, "", time.Time{}, err
+	}
+	sent := map[string]bool{}
+	for _, id := range state.Sent {
+		sent[id] = true
+	}
+	ends, endsOK := dayAt(rules.Ends, loc)
+	// ends is an instant, not a 09:00 date: reparse strictly as RFC 3339.
+	if t, err := time.Parse(time.RFC3339, strings.TrimSpace(rules.Ends)); err == nil {
+		ends, endsOK = t, true
+	} else if strings.TrimSpace(rules.Ends) != "" {
+		if _, derr := time.ParseInLocation("2006-01-02", strings.TrimSpace(rules.Ends), loc); derr == nil {
+			endsOK = false // a bare date carries no deadline time or zone
+		}
+	}
+	type slot struct {
+		id, what, field string
+		when            time.Time
+		ok              bool
+	}
+	ready, readyOK := dayAt(state.ReadyOn, loc)
+	winners, winnersOK := dayAt(rules.WinnersOn, loc)
+	slots := []slot{
+		{"ready", "your ready date", "ready_on", ready, readyOK},
+		{"ends-3d", "the challenge closes soon", "ends", ends.Add(-72 * time.Hour), endsOK},
+		{"ends-1d", "the challenge closes soon", "ends", ends.Add(-24 * time.Hour), endsOK},
+		{"winners", "winners are announced", "winners_on", winners, winnersOK},
+	}
+	var out []reminder
+	for _, s := range slots {
+		r := reminder{ID: s.id, What: s.what, Next: nextStep(state.Stage, s.id)}
+		if !s.ok {
+			r.Action = "nodate"
+			r.Problem = s.field + ": not found"
+			out = append(out, r)
+			continue
+		}
+		r.when, r.hasWhen = s.when, true
+		r.At = s.when.In(loc).Format(time.RFC3339)
+		r.Left = leftWords(now, s.when, loc)
+		switch {
+		case sent[s.id]:
+			r.Action = "sent"
+		case state.Submitted && s.id != "winners":
+			r.Action = "stopped"
+		case !now.Before(s.when):
+			r.Action = "send"
+		default:
+			r.Action = "wait"
+		}
+		at := s.when.In(loc).Format(whenFmt)
+		switch s.id {
+		case "ready":
+			msg := fmt.Sprintf("%s: your ready date is %s (%s).", rules.Name, r.Left, at)
+			if endsOK {
+				msg += fmt.Sprintf(" The challenge closes %s (%s).", leftWords(now, ends, loc), ends.In(loc).Format(whenFmt))
+			}
+			r.Message = clean(msg + " Next step: " + r.Next + ".")
+		case "ends-3d", "ends-1d":
+			r.Message = clean(fmt.Sprintf("%s: the challenge closes %s (%s). Next step: %s.", rules.Name, leftWords(now, ends, loc), ends.In(loc).Format(whenFmt), r.Next))
+		case "winners":
+			r.Message = clean(fmt.Sprintf("%s: winners are announced %s (%s). Next step: %s.", rules.Name, r.Left, at, r.Next))
+		}
+		out = append(out, r)
+	}
+	return rules, state, out, tzLabel, now, nil
+}
+
+// Plan returns the reminder plan as one JSON object.
+func Plan(rulesPath, statePath, nowStr, tzName string) (string, error) {
+	rules, state, rems, tzLabel, now, err := build(rulesPath, statePath, nowStr, tzName)
+	if err != nil {
+		return "", err
+	}
+	problems := []string{}
+	for _, r := range rems {
+		if r.Problem != "" {
+			problems = append(problems, r.Problem)
+		}
+	}
+	doc := map[string]any{
+		"schema": "challenge-remind-plan-1", "name": rules.Name, "url": rules.URL,
+		"tz": tzLabel, "now": now.Format(time.RFC3339), "stage": state.Stage,
+		"submitted": state.Submitted, "reminders": rems, "problems": problems,
+	}
+	b, err := json.Marshal(doc)
+	return string(b), err
+}
+
+// Mark appends id to the state file's sent list (once only), keeping
+// every other field. The write is atomic (temp file, then rename).
+func Mark(statePath, id string) (string, error) {
+	b, err := os.ReadFile(statePath)
+	if err != nil {
+		return "", fmt.Errorf("read state: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return "", fmt.Errorf("state file is not JSON: %w", err)
+	}
+	sent, _ := doc["sent"].([]any)
+	for _, v := range sent {
+		if s, ok := v.(string); ok && s == id {
+			return "already marked " + id, nil
+		}
+	}
+	doc["sent"] = append(sent, id)
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(filepath.Dir(statePath), ".state-remind.tmp")
+	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, statePath); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return "marked " + id, nil
+}
+
+func escapeICS(s string) string {
+	r := strings.NewReplacer("\\", `\\`, ";", `\;`, ",", `\,`, "\n", `\n`)
+	return r.Replace(strings.ReplaceAll(s, "\r", ""))
+}
+
+// ICS returns the reminder dates as a calendar file (RFC 5545 subset,
+// same shape as the calendar example's writer): one event per reminder
+// that still matters, with a display alarm at its start.
+func ICS(rulesPath, statePath, nowStr, tzName string) (string, error) {
+	rules, _, rems, _, now, err := build(rulesPath, statePath, nowStr, tzName)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	line := func(s string) { b.WriteString(s + "\r\n") }
+	line("BEGIN:VCALENDAR")
+	line("VERSION:2.0")
+	line("PRODID:-//bashy//challenge-guide//EN")
+	line("CALSCALE:GREGORIAN")
+	for _, r := range rems {
+		if !r.hasWhen || r.Action == "sent" || r.Action == "stopped" {
+			continue
+		}
+		line("BEGIN:VEVENT")
+		line("UID:" + r.ID + "@challenge-guide")
+		line("DTSTAMP:" + now.UTC().Format("20060102T150405Z"))
+		line("DTSTART:" + r.when.UTC().Format("20060102T150405Z"))
+		line("DTEND:" + r.when.Add(time.Hour).UTC().Format("20060102T150405Z"))
+		line("SUMMARY:" + escapeICS(rules.Name+": "+r.What))
+		desc := "Next step: " + r.Next + "."
+		if rules.URL != "" {
+			desc += "\n" + rules.URL
+		}
+		line("DESCRIPTION:" + escapeICS(desc))
+		line("BEGIN:VALARM")
+		line("ACTION:DISPLAY")
+		line("TRIGGER:-PT0M")
+		line("DESCRIPTION:" + escapeICS(rules.Name+": "+r.What))
+		line("END:VALARM")
+		line("END:VEVENT")
+	}
+	line("END:VCALENDAR")
+	return b.String(), nil
+}
+
+// Preflight reads the engine and route answers and says whether a
+// notification can arrive. Unreadable answers count as cannot-arrive.
+func Preflight(engineJSON, routesJSON string) (string, error) {
+	doc := map[string]any{"engine_running": false, "engine_known": false, "overdue": 0, "route_ok": false, "routes": []string{}}
+	var eng struct {
+		Engine struct {
+			Running bool `json:"running"`
+			Overdue int  `json:"overdue"`
+		} `json:"engine"`
+	}
+	if json.Unmarshal([]byte(engineJSON), &eng) == nil && strings.Contains(engineJSON, "\"engine\"") {
+		doc["engine_running"] = eng.Engine.Running
+		doc["engine_known"] = true
+		doc["overdue"] = eng.Engine.Overdue
+	}
+	var routes struct {
+		Routes []struct {
+			Name      string `json:"name"`
+			Available bool   `json:"available"`
+			Selected  bool   `json:"selected"`
+		} `json:"routes"`
+	}
+	var usable []string
+	if json.Unmarshal([]byte(routesJSON), &routes) == nil {
+		for _, r := range routes.Routes {
+			if r.Selected && r.Available {
+				usable = append(usable, r.Name)
+			}
+		}
+	}
+	if len(usable) > 0 {
+		doc["route_ok"] = true
+		doc["routes"] = usable
+	}
+	b, err := json.Marshal(doc)
+	return string(b), err
+}
+
+// Report merges the plan, the preflight and what this run sent into
+// the final --json object.
+func Report(planJSON, preflightJSON, sentCSV, failedCSV, dry string) (string, error) {
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(planJSON), &plan); err != nil {
+		return "", err
+	}
+	var pre map[string]any
+	if err := json.Unmarshal([]byte(preflightJSON), &pre); err != nil {
+		return "", err
+	}
+	split := func(csv string) []string {
+		if strings.TrimSpace(csv) == "" {
+			return []string{}
+		}
+		return strings.Split(csv, ",")
+	}
+	plan["schema"] = "challenge-remind-1"
+	plan["preflight"] = pre
+	plan["sent_now"] = split(sentCSV)
+	plan["failed_now"] = split(failedCSV)
+	plan["dry_run"] = dry == "true"
+	b, err := json.Marshal(plan)
+	return string(b), err
+}
+~~~
+
+set -eu
+
+PROG=remind
+BASHY=${REMIND_BASHY_BIN:-bashy}
+fail() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-1}"; }
+usage() {
+    printf '%s\n' 'Usage: remind.bsh --rules FILE --state FILE [--now RFC3339] [--tz ZONE] [--dry-run] [--json] [--ics FILE|-]'
+}
+
+rules= state= now= tz= ics_out= dry= json_out=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --rules) [ "$#" -ge 2 ] || fail 'Give --rules a file.' 2; rules=$2; shift 2 ;;
+        --state) [ "$#" -ge 2 ] || fail 'Give --state a file.' 2; state=$2; shift 2 ;;
+        --now) [ "$#" -ge 2 ] || fail 'Give --now an RFC 3339 time.' 2; now=$2; shift 2 ;;
+        --tz) [ "$#" -ge 2 ] || fail 'Give --tz a zone, as in Europe/Berlin.' 2; tz=$2; shift 2 ;;
+        --ics) [ "$#" -ge 2 ] || fail 'Give --ics a file (or - for stdout).' 2; ics_out=$2; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        --json) json_out=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "Unknown argument $1. Run remind.bsh --help." 2 ;;
+    esac
+done
+[ -n "$rules" ] || fail 'Give --rules, as in remind.bsh --rules rules.json --state state.json.' 2
+[ -n "$state" ] || fail 'Give --state, as in remind.bsh --rules rules.json --state state.json.' 2
+[ -f "$rules" ] || fail "Rules file not found: $rules" 2
+[ -f "$state" ] || fail "State file not found: $state (one small file per challenge; see CONTRACT.md)" 2
+command -v jq >/dev/null 2>&1 || fail 'jq is required.' 2
+
+# Text goes to stdout, except that --ics - keeps stdout for the calendar.
+say() {
+    if [ "$ics_out" = "-" ]; then printf '%s\n' "$1" >&2; else printf '%s\n' "$1"; fi
+}
+
+plan := go.Plan(rules, state, now, tz)
+[ "$?" -eq 0 ] && [ -n "$plan" ] || fail "Could not read $rules and $state (want schemas challenge-rules-1 and challenge-guide-state-1)." 2
+
+# R-01: the engine and the route are checked first, before any send.
+engine_json=$("$BASHY" schedule list --json 2>/dev/null || printf '')
+routes_json=$("$BASHY" notify routes --json 2>/dev/null || printf '')
+pre := go.Preflight(engine_json, routes_json)
+[ "$?" -eq 0 ] && [ -n "$pre" ] || fail 'Could not read the engine and route answers.' 2
+engine_running=$(printf '%s' "$pre" | jq -r '.engine_running')
+engine_known=$(printf '%s' "$pre" | jq -r '.engine_known')
+overdue=$(printf '%s' "$pre" | jq -r '.overdue')
+route_ok=$(printf '%s' "$pre" | jq -r '.route_ok')
+route_names=$(printf '%s' "$pre" | jq -r '.routes | join(", ")')
+
+name=$(printf '%s' "$plan" | jq -r '.name')
+tz_label=$(printf '%s' "$plan" | jq -r '.tz')
+due_rows=$(printf '%s' "$plan" | jq -r '.reminders[] | select(.action=="send") | "\(.id)\t\(.message)"')
+due_count=$(printf '%s' "$plan" | jq -r '[.reminders[] | select(.action=="send")] | length')
+
+if [ -z "$json_out" ]; then
+    say "$name — challenge reminders ($tz_label)"
+    if [ "$engine_known" != true ]; then
+        say 'engine: unknown (bashy schedule list --json gave no engine state); a stored reminder may not fire on its own'
+    elif [ "$engine_running" = true ]; then
+        say 'engine: running'
+    else
+        say "engine: not running (overdue $overdue) — a stored reminder will not fire on its own; run this script by hand, or ask for: bashy service enable schedule"
+    fi
+    if [ "$route_ok" = true ]; then
+        say "route: $route_names"
+    else
+        say 'route: none selected and available (bashy notify routes) — a notification cannot arrive; use --ics FILE for a calendar file instead'
+    fi
+    printf '%s' "$plan" | jq -r '.reminders[] |
+        (if .action=="nodate" then "  [\(.id)] \(.problem)"
+         elif .action=="sent" then "  [\(.id)] sent (\(.at))"
+         elif .action=="stopped" then "  [\(.id)] stopped: submitted (\(.at))"
+         elif .action=="send" then "  [\(.id)] due \(.left) (\(.at)): \(.what); next step: \(.next)"
+         else "  [\(.id)] \(.left) (\(.at)): \(.what); next step: \(.next)" end)' |
+        while IFS= read -r line; do say "$line"; done
+fi
+
+# R-08: the calendar file is the second way; writing it sends nothing.
+if [ -n "$ics_out" ]; then
+    ics := go.ICS(rules, state, now, tz)
+    [ "$?" -eq 0 ] && [ -n "$ics" ] || fail 'Could not build the calendar file.' 2
+    if [ "$ics_out" = "-" ]; then
+        printf '%s' "$ics"
+    else
+        printf '%s' "$ics" > "$ics_out" || fail "Could not write $ics_out." 1
+        [ -z "$json_out" ] && say "calendar: wrote $ics_out"
+    fi
+    if [ "$due_count" -eq 0 ]; then
+        if [ -n "$json_out" ]; then
+            report := go.Report(plan, pre, "", "", "")
+            [ "$?" -eq 0 ] || fail 'Could not build the report.' 2
+            printf '%s\n' "$report"
+        fi
+        exit 0
+    fi
+fi
+
+# R-03/R-04: send what is due, once only, marking after success.
+sent_now= failed_now= code=0
+if [ "$due_count" -gt 0 ]; then
+    if [ -n "$dry" ]; then
+        while IFS="$(printf '\t')" read -r id message; do
+            [ -n "$id" ] || continue
+            [ -z "$json_out" ] && say "would send [$id]: $message"
+        done <<EOF
+$due_rows
+EOF
+        if [ "$route_ok" != true ] && [ -z "$json_out" ]; then
+            say 'note: with no route, even a real run could not deliver these; use --ics FILE.'
+        fi
+    elif [ "$route_ok" != true ]; then
+        [ -z "$json_out" ] && say 'not sent: no notify route can deliver; nothing was marked. Use --ics FILE for a calendar file.'
+        code=1
+    else
+        while IFS="$(printf '\t')" read -r id message; do
+            [ -n "$id" ] || continue
+            if "$BASHY" notify "$message" >/dev/null 2>&1; then
+                mark := go.Mark(state, id)
+                if [ "$?" -eq 0 ]; then
+                    sent_now="${sent_now:+$sent_now,}$id"
+                    [ -z "$json_out" ] && say "sent [$id]: $message"
+                else
+                    failed_now="${failed_now:+$failed_now,}$id"
+                    [ -z "$json_out" ] && say "sent but not marked [$id]: the state file could not be written; it may repeat once"
+                    code=1
+                fi
+            else
+                failed_now="${failed_now:+$failed_now,}$id"
+                [ -z "$json_out" ] && say "not sent [$id]: bashy notify failed; nothing was marked, the next tick retries"
+                code=1
+            fi
+        done <<EOF
+$due_rows
+EOF
+    fi
+fi
+
+if [ -n "$json_out" ]; then
+    if [ -n "$dry" ]; then dry_flag=true; else dry_flag=false; fi
+    report := go.Report(plan, pre, sent_now, failed_now, dry_flag)
+    [ "$?" -eq 0 ] && [ -n "$report" ] || fail 'Could not build the report.' 2
+    printf '%s\n' "$report"
+elif [ "$due_count" -eq 0 ]; then
+    say 'nothing due now.'
+fi
+exit "$code"
