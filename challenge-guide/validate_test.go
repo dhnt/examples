@@ -111,6 +111,28 @@ Weekend work with plain HTML.
 Built on the archive script from last year.
 `
 
+// goalsPost is an entry for the second prompt; noLinkPost names its
+// prompt in the front matter only, so it has no link at all.
+const goalsPost = `---
+title: My Goals
+tags: [testchallenge]
+prompt: goals
+---
+*This is a submission for the [Test Challenge: Write About Your Goals](https://example.com/challenges/test)*
+
+## The Goals
+Write more, ship more, and sleep better.
+`
+
+const noLinkPost = `---
+title: My Goals
+tags: [testchallenge]
+prompt: goals
+---
+## The Goals
+Write more, ship more, and sleep better.
+`
+
 // goodFiles is the entry folder: the post, its image and a code folder.
 func goodFiles() map[string]string {
 	return map[string]string{"post.md": goodPost, "shot.png": "png", "code/README.md": "# Archive\n"}
@@ -347,7 +369,7 @@ func TestPersonLinesAndCount(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	if got := line(t, out, "1 ok, "); got != "1 ok, 0 missing, 4 you must check" {
+	if got := line(t, out, "6 ok, "); got != "6 ok, 0 missing, 5 you must check" {
 		t.Fatalf("count: %q", got)
 	}
 	if !strings.HasPrefix(out, "Test Challenge: https://example.com/challenges/test ; https://example.com/page/test-rules — clock: ") {
@@ -439,6 +461,119 @@ func TestTagsRule(t *testing.T) {
 		if got := ruleLine(t, out, "tags"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// withPost is the good entry with the post changed by each replacement.
+func withPost(pairs ...string) map[string]string {
+	files := goodFiles()
+	body := goodPost
+	for i := 0; i+1 < len(pairs); i += 2 {
+		body = strings.Replace(body, pairs[i], pairs[i+1], 1)
+	}
+	files["post.md"] = body
+	return files
+}
+
+// 10: required sections present and filled; optional ones filled or absent.
+func TestSectionsRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"good", goodFiles(), "ok sections: 4 required sections filled, 0 optional present"},
+		{"heading missing", withPost("## Demo\n", ""), "missing sections: add ## Demo"},
+		{"section empty", withPost("The repository is [octo/archive](https://git.example/octo/archive).", ""), "missing sections: write under ## Code or remove it"},
+		{"optional empty", withPost("## How I Built It", "## Prize Categories\n\n## How I Built It"), "missing sections: write under ## Prize Categories or remove it"},
+		{"other words for a heading", withPost("## What I Built", "## what i built!"), "ok sections: 4 required sections filled, 0 optional present"},
+		{"only a comment", withPost("Weekend work with plain HTML.", "<!-- Tell us how -->"), "missing sections: write under ## How I Built It or remove it"},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "sections"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost})
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "sections"); got != "ok sections: none required" {
+		t.Fatalf("no required sections: %q", got)
+	}
+}
+
+// 11: a template comment left in the body is quoted.
+func TestTemplateRule(t *testing.T) {
+	f := newFixture(t, goodRules, goodFiles())
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "template"); got != "ok template: no template comment left" {
+		t.Fatalf("good: %q", got)
+	}
+	f = newFixture(t, goodRules, withPost("## What I Built\n", "## What I Built\n<!-- Tell us about what you built,\nand what it does -->\n"))
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "template"); got != "missing template: <!-- Tell us about what you built, and what it does --> — delete it or replace it with your text" {
+		t.Fatalf("comment: %q", got)
+	}
+}
+
+// 12: one entry per prompt, judged across the sibling folders.
+func TestOneEntryRule(t *testing.T) {
+	f := newFixture(t, goodRules, goodFiles())
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "one entry per prompt"); got != "ok one entry per prompt: limit 1, no other entry for Build Your Archive" {
+		t.Fatalf("alone: %q", got)
+	}
+	files := goodFiles()
+	files["../second/post.md"] = goodPost
+	f = newFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "one entry per prompt"); got != "missing one entry per prompt: second/post.md also names Build Your Archive; only the first entry is judged" {
+		t.Fatalf("second entry: %q", got)
+	}
+	files["../second/post.md"] = goalsPost
+	f = newFixture(t, goodRules, files)
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	f = newFixture(t, strings.Replace(goodRules, `"entries_max": 1,
+     "tags": ["testchallenge"],
+     "required_sections"`, `"entries_max": 2,
+     "tags": ["testchallenge"],
+     "required_sections"`, 1), goodFiles())
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "one entry per prompt"); got != "ok one entry per prompt: limit 2 found" {
+		t.Fatalf("limit 2: %q", got)
+	}
+}
+
+// 13 and 14: links must have the right form; without --online they are not opened.
+func TestLinksRule(t *testing.T) {
+	local := "readers cannot open an address of this computer or a local network"
+	noweb := "not a web address (use http:// or https://)"
+	f := newFixture(t, goodRules, goodFiles())
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "links"); got != "you must check links: 2 links not opened — run with --online or open each" {
+		t.Fatalf("good: %q", got)
+	}
+	f = newFixture(t, goodRules, withPost("Weekend work with plain HTML.",
+		"Weekend work with plain HTML.\n[Local](http://localhost:3000/app)\nhttps://192.168.1.4/admin.\n"+
+			"[Secret](https://admin:pw@example.com/x)\n[Intranet](https://intranet.local/x)\n"+
+			"[Ftp](ftp://example.com/file)\n[Docs](README.md)"))
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	want := "missing links: http://localhost:3000/app — " + local + "; https://192.168.1.4/admin — " + local +
+		"; https://admin:pw@example.com/x — it carries a user name and password; remove them" +
+		"; https://intranet.local/x — " + local + "; ftp://example.com/file — " + noweb + "; README.md — " + noweb +
+		"; 2 more not opened (run with --online)"
+	if got := ruleLine(t, out, "links"); got != want {
+		t.Fatalf("bad links:\n got %q\nwant %q", got, want)
+	}
+	f = newFixture(t, goodRules, map[string]string{"post.md": noLinkPost})
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "links"); got != "ok links: none" {
+		t.Fatalf("no links (a picture file is not a link): %q", got)
 	}
 }
 

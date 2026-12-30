@@ -43,11 +43,17 @@ bashy --bashsharp validate.bsh --online rules.json entry/ PROMPT_ID
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // finding is one rule's line: kind is "ok", "missing" or "you must check".
@@ -391,6 +397,289 @@ func tagLines(pr map[string]any, p post) []finding {
 	return []finding{{"ok", "tags", strings.Join(list(pr, "tags"), ", ") + " present"}}
 }
 
+// section is a heading of the post and what stands under it, until the
+// next heading of the same or a higher level.
+type section struct {
+	level int
+	name  string
+	text  string
+}
+
+var headingRe = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
+var commentRe = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
+var imageRe = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
+
+// sectionsOf splits the body at its headings, outside fenced code; the
+// text before the first heading is a section with no name.
+func sectionsOf(body string) []section {
+	var out []section
+	cur := section{}
+	fenced := false
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "```") || strings.HasPrefix(l, "~~~") {
+			fenced = !fenced
+		}
+		if m := headingRe.FindStringSubmatch(l); m != nil && !fenced {
+			out = append(out, cur)
+			cur = section{level: len(m[1]), name: m[2]}
+			continue
+		}
+		cur.text += l + "\n"
+	}
+	return append(out, cur)
+}
+
+// fold makes a heading comparable: lower case, letters and digits only.
+func fold(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// findSection returns the section with this heading, or nil.
+func findSection(secs []section, name string) *section {
+	for i := range secs {
+		if fold(secs[i].name) == fold(name) {
+			return &secs[i]
+		}
+	}
+	return nil
+}
+
+// hasContent says whether a section has text or an image, counting an
+// HTML comment (template text) as nothing.
+func hasContent(text string) bool {
+	clean := commentRe.ReplaceAllString(text, "")
+	return imageRe.MatchString(clean) || strings.TrimSpace(clean) != ""
+}
+
+// sectionLines is rule 10: required sections present and filled; optional
+// sections that are present filled.
+func sectionLines(pr map[string]any, p post) []finding {
+	req, opt := list(pr, "required_sections"), list(pr, "optional_sections")
+	secs := sectionsOf(p.body)
+	var lack []string
+	for _, name := range req {
+		if s := findSection(secs, name); s == nil {
+			lack = append(lack, "add ## "+name)
+		} else if !hasContent(s.text) {
+			lack = append(lack, "write under ## "+name+" or remove it")
+		}
+	}
+	for _, name := range opt {
+		if s := findSection(secs, name); s != nil && !hasContent(s.text) {
+			lack = append(lack, "write under ## "+name+" or remove it")
+		}
+	}
+	switch {
+	case len(lack) > 0:
+		return []finding{{"missing", "sections", strings.Join(lack, "; ")}}
+	case len(req) == 0:
+		return []finding{{"ok", "sections", "none required"}}
+	default:
+		filled := 0
+		for _, name := range opt {
+			if findSection(secs, name) != nil {
+				filled++
+			}
+		}
+		return []finding{{"ok", "sections", fmt.Sprintf("%d required sections filled, %d optional present", len(req), filled)}}
+	}
+}
+
+// templateLine is rule 11: the site's template hints are HTML comments.
+func templateLine(p post) []finding {
+	if i := strings.Index(p.body, "<!--"); i >= 0 {
+		quote := p.body[i:]
+		if j := strings.Index(quote, "-->"); j >= 0 {
+			quote = quote[:j+3]
+		}
+		quote = strings.Join(strings.Fields(quote), " ")
+		if r := []rune(quote); len(r) > 80 {
+			quote = string(r[:80]) + "…"
+		}
+		return []finding{{"missing", "template", quote + " — delete it or replace it with your text"}}
+	}
+	return []finding{{"ok", "template", "no template comment left"}}
+}
+
+// oneEntryLine is rule 12: with entries_max 1, no other post.md in a
+// sibling folder may name the same prompt.
+func oneEntryLine(rules, chosen map[string]any, entryDir string) []finding {
+	limit, ok := number(chosen, "entries_max")
+	name := str(chosen, "title")
+	if !ok || limit != 1 {
+		if !ok {
+			limit = 0
+		}
+		return []finding{{"ok", "one entry per prompt", fmt.Sprintf("limit %d found", limit)}}
+	}
+	entryDir = filepath.Clean(entryDir)
+	mine := filepath.Join(entryDir, "post.md")
+	entries, _ := os.ReadDir(filepath.Dir(entryDir))
+	for _, e := range entries {
+		other := filepath.Join(filepath.Dir(entryDir), e.Name(), "post.md")
+		if !e.IsDir() || other == mine {
+			continue
+		}
+		if q, bad := readPost(other); bad == "" {
+			if pr, _ := choosePrompt(rules, q, ""); pr != nil && str(pr, "id") == str(chosen, "id") {
+				return []finding{{"missing", "one entry per prompt", e.Name() + "/post.md also names " + name + "; only the first entry is judged"}}
+			}
+		}
+	}
+	return []finding{{"ok", "one entry per prompt", "limit 1, no other entry for " + name}}
+}
+
+// link is one link of the post; image marks a picture.
+type link struct {
+	target string
+	image  bool
+}
+
+var mdLinkRe = regexp.MustCompile(`!?\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)`)
+var imgTagRe = regexp.MustCompile(`<img\b[^>]*>`)
+var srcRe = regexp.MustCompile(`src\s*=\s*["']([^"']+)["']`)
+var bareRe = regexp.MustCompile(`https?://[^\s<>"'\]\)]+`)
+
+// linksOf lists every link target of the body once, in the order of the
+// post: markdown links and images, <img> sources and bare addresses.
+func linksOf(body string) []link {
+	type at struct {
+		pos int
+		l   link
+	}
+	var found []at
+	for _, m := range mdLinkRe.FindAllStringSubmatchIndex(body, -1) {
+		found = append(found, at{m[0], link{body[m[4]:m[5]], body[m[0]] == '!'}})
+	}
+	blank := func(s string) string { return strings.Repeat(" ", len(s)) }
+	rest := mdLinkRe.ReplaceAllStringFunc(body, blank)
+	for _, m := range imgTagRe.FindAllStringIndex(rest, -1) {
+		if sub := srcRe.FindStringSubmatch(rest[m[0]:m[1]]); sub != nil {
+			found = append(found, at{m[0], link{sub[1], true}})
+		}
+	}
+	rest = imgTagRe.ReplaceAllStringFunc(rest, blank)
+	for _, m := range bareRe.FindAllStringIndex(rest, -1) {
+		found = append(found, at{m[0], link{rest[m[0]:m[1]], false}})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].pos < found[j].pos })
+	seen := map[string]bool{}
+	var out []link
+	for _, a := range found {
+		target := strings.TrimRight(a.l.target, ".,;:!?")
+		if target != "" && !seen[target] {
+			seen[target] = true
+			out = append(out, link{target, a.l.image})
+		}
+	}
+	return out
+}
+
+// web says whether a target is an http or https address.
+func web(target string) bool {
+	return strings.HasPrefix(strings.ToLower(target), "http://") || strings.HasPrefix(strings.ToLower(target), "https://")
+}
+
+// linkProblem says why readers cannot open a link; "" when its form is right.
+func linkProblem(target string) string {
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "not a web address (use http:// or https://)"
+	}
+	if u.User != nil {
+		return "it carries a user name and password; remove them"
+	}
+	host := strings.ToLower(u.Hostname())
+	local := "readers cannot open an address of this computer or a local network"
+	if host == "localhost" {
+		return local
+	}
+	if !strings.Contains(host, ".") {
+		return "the host has no dot"
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate()) {
+		return local
+	}
+	for _, suffix := range []string{".local", ".internal", ".lan", ".home"} {
+		if strings.HasSuffix(host, suffix) {
+			return local
+		}
+	}
+	return ""
+}
+
+// fetch does one GET without following redirects; it answers the status
+// text or "no answer".
+func fetch(target string) string {
+	req, err := http.NewRequest("GET", target, nil)
+	if err != nil {
+		return "no answer"
+	}
+	req.Header.Set("User-Agent", "challenge-guide")
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "no answer"
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	return resp.Status
+}
+
+// opened says whether a status text is 2xx or 3xx.
+func opened(status string) bool {
+	return strings.HasPrefix(status, "2") || strings.HasPrefix(status, "3")
+}
+
+// linkLines are rules 13 and 14: the form of every link, then, with
+// --online, whether each answers.
+func linkLines(p post, online bool) []finding {
+	var good []link
+	var bad []string
+	for _, l := range linksOf(p.body) {
+		if l.image && !web(l.target) {
+			continue // a picture file beside post.md is not a link (rule 20)
+		}
+		if why := linkProblem(l.target); why != "" {
+			bad = append(bad, l.target+" — "+why)
+			continue
+		}
+		good = append(good, l)
+	}
+	switch {
+	case len(bad) > 0:
+		text := strings.Join(bad, "; ")
+		if len(good) > 0 && !online {
+			text += fmt.Sprintf("; %d more not opened (run with --online)", len(good))
+		}
+		return []finding{{"missing", "links", text}}
+	case len(good) == 0:
+		return []finding{{"ok", "links", "none"}}
+	case !online:
+		return []finding{{"you must check", "links", fmt.Sprintf("%d links not opened — run with --online or open each", len(good))}}
+	}
+	var failed []string
+	for _, l := range good {
+		if status := fetch(l.target); !opened(status) {
+			failed = append(failed, l.target+" — "+status)
+		}
+	}
+	if len(failed) > 0 {
+		return []finding{{"missing", "links", strings.Join(failed, "; ") + " — open each and fix it"}}
+	}
+	return []finding{{"ok", "links", fmt.Sprintf("%d links opened", len(good))}}
+}
+
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
@@ -420,7 +709,11 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 	fs = append(fs, fs2...)
 	if chosen != nil {
 		fs = append(fs, tagLines(chosen, p)...)
+		fs = append(fs, sectionLines(chosen, p)...)
+		fs = append(fs, oneEntryLine(rules, chosen, entryDir)...)
 	}
+	fs = append(fs, templateLine(p)...)
+	fs = append(fs, linkLines(p, online == "1")...)
 	fs = append(fs, personLines(rules)...)
 	return finish(firstLine(rules, clock), fs)
 }
