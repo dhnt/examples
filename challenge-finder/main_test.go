@@ -451,3 +451,58 @@ func TestHostileUntrustedTextIsDataOnly(t *testing.T) {
 		t.Fatalf("expected refusal of plain HTTP external URL, got %v", err)
 	}
 }
+
+func TestDEVNewYearRulesRecordAndTraversalGuard(t *testing.T) {
+	cfg := config{
+		stateDir: t.TempDir(),
+		rulesDir: "data",
+		today:    "2026-12-30",
+		client:   noNetClient(),
+	}
+
+	var jsonOut bytes.Buffer
+	if err := cfg.run([]string{"rules", "--json"}, &jsonOut); err != nil {
+		t.Fatalf("rules --json failed: %v", err)
+	}
+	var rec RulesRecord
+	if err := json.Unmarshal(jsonOut.Bytes(), &rec); err != nil {
+		t.Fatalf("invalid rules JSON: %v", err)
+	}
+	if rec.ID != "dev-new-year-2026-12-30" || rec.Site != "dev.to" {
+		t.Fatalf("unexpected rules header: %+v", rec)
+	}
+	if rec.Dates.OpensAt != "2026-12-30T09:00:00-08:00" || rec.Dates.ClosesAt != "2027-01-17T23:59:00-08:00" || rec.Dates.WinnersAnnounced != "2027-01-28" {
+		t.Errorf("unexpected rules dates: %+v", rec.Dates)
+	}
+	if !rec.Eligibility.SoloOnly || rec.Eligibility.TeamAllowed || rec.Eligibility.MinAgeYears != 18 || !rec.Eligibility.AIHelpAllowed || !rec.Eligibility.StartDuringPeriodOnly {
+		t.Errorf("unexpected eligibility: %+v", rec.Eligibility)
+	}
+	if len(rec.Eligibility.ExcludedJurisdictions) != 19 {
+		t.Errorf("expected 19 excluded jurisdictions from Official Rules, got %d", len(rec.Eligibility.ExcludedJurisdictions))
+	}
+	if len(rec.Prompts) != 2 {
+		t.Fatalf("expected 2 prompts, got %d", len(rec.Prompts))
+	}
+	if !rec.Prompts[0].RequiresPublicRepo || !rec.Prompts[0].RequiresDemo || len(rec.Prompts[0].RequiredHeadings) != 4 || len(rec.Prompts[0].PrizeCategories) != 3 {
+		t.Errorf("unexpected Prompt 1 rules: %+v", rec.Prompts[0])
+	}
+	if rec.Prompts[1].RequiresPublicRepo || len(rec.Prompts[1].PrizeCategories) != 0 {
+		t.Errorf("unexpected Prompt 2 rules: %+v", rec.Prompts[1])
+	}
+	if len(rec.ScriptChecks) < 12 || len(rec.PersonConfirmations) < 4 {
+		t.Errorf("expected comprehensive script_checks and person_confirmations, got %d and %d", len(rec.ScriptChecks), len(rec.PersonConfirmations))
+	}
+
+	var textOut bytes.Buffer
+	if err := cfg.run([]string{"rules", "dev-new-year-2026-12-30"}, &textOut); err != nil {
+		t.Fatalf("rules text failed: %v", err)
+	}
+	if !strings.Contains(textOut.String(), "script checks (15):") {
+		t.Errorf("unexpected rules text summary:\n%s", textOut.String())
+	}
+
+	if err := cfg.run([]string{"rules", "../challenges"}, &bytes.Buffer{}); err == nil {
+		t.Fatalf("expected path traversal rules ID to be rejected")
+	}
+}
+
