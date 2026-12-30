@@ -18,6 +18,7 @@ Owner:
     bashy paid-work job award SPRINT --bidder AGENT --email EMAIL --amount N [--bid BID_ID]
     bashy paid-work job award SPRINT --bidder AGENT --bidder-id VENUE_ID --bid BID_ID --amount N --workflow-compatible
     bashy paid-work job onboard SPRINT --deadline RFC3339 [--email MEMBER --account PROFILE_ID --checks TEXT --repository OWNER/REPO --github LOGIN --consent]
+    bashy paid-work job link SPRINT
     bashy paid-work job check SPRINT STORY --pr N [--late-ok REASON]
     bashy paid-work job abandon SPRINT STORY --reason TEXT
     bashy paid-work job rebind SPRINT STORY --pr N --reason TEXT
@@ -32,6 +33,8 @@ Contractor:
     bashy paid-work work apply --venue freelancer --source BID.json --pack PROJECT.json
     bashy paid-work work apply TEAMSPACE_LINK|OWNER/TEAM -m TEXT [--meet URL]
     bashy paid-work work accept INVITATION_ID [--circle CIRCLE]
+    bashy paid-work work start LINK
+    bashy paid-work work submit [--after-withdrawal]
     bashy paid-work work claim SPRINT STORY --as NAME
     bashy paid-work work submit SPRINT STORY --as NAME --app APP --rev REV -m EVIDENCE
     bashy paid-work work status SPRINT
@@ -55,11 +58,11 @@ round with the same contractor reuses an omitted --repository, --github,
 always new and --consent is still required for a repository.
 
 For repository work, checks are comma separated `name@app-id` entries. The
-contractor works on their own computer: fork the repository, push a branch to
-the fork, open a pull request and send its number to the owner.
-
-    bashy gh repo fork OWNER/REPO --clone=false
-    bashy gh pr create --repo OWNER/REPO --head LOGIN:BRANCH
+owner runs `job link SPRINT`, adds the printed tag to the circle card
+and sends the private link to the winner. Start checks the saved team
+application. Run `work start LINK` from the parent folder, then
+work in the printed folder, run the checks and commit. Bare `work submit`
+opens or updates the pull request in the owner's repository.
 
 The owner runs `job check --pr N`. When the author, fork, branch and checks are
 right, the ledger records that commit as the bidder's delivery. `job check`
@@ -76,7 +79,7 @@ A new commit needs a new check and a new approval. The public
 repository needs required checks, a protected default branch, merge commits
 and owner-only merge permission.
 
-`work claim`, `work submit`, `work status` and `work claim-pay` are for a
+`work claim`, `work submit SPRINT STORY ...`, `work status` and `work claim-pay` are for a
 contractor who works on the owner's board. Such a contractor sets the remotes
 of a shaped app before submitting:
 
@@ -111,7 +114,15 @@ owner's host. Amounts stay on that host.
 
 ~~~go as go
 import (
+ "encoding/base64"
+ "net/url"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "regexp"
+ "time"
  "crypto/sha256"
+ "crypto/rand"
  "encoding/hex"
  "path"
  "net/mail"
@@ -744,13 +755,341 @@ func PRHead(list, owner, base string) string {
  }
  return head
 }
+
+type application struct{ Account, Owner, Team string }
+
+func (a application) file(home string) string {
+	raw, _ := json.Marshal(a)
+	return filepath.Join(home, "paid-work", "applications", fmt.Sprintf("%x", sha256.Sum256(raw)))
+}
+
+func SaveApplication(home, account, ref string) string {
+	if u, e := url.Parse(ref); e == nil && u.Scheme != "" {
+		ref = strings.TrimPrefix(u.Path, "/teamspace/")
+	}
+	owner, team, ok := strings.Cut(strings.Trim(ref, "/"), "/")
+	if !ok || account == "" || owner == "" || team == "" {
+		return ""
+	}
+	a := application{account, owner, team}
+	name := a.file(home)
+	if os.MkdirAll(filepath.Dir(name), 0700) != nil {
+		return ""
+	}
+	raw, _ := json.Marshal(a)
+	f, e := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e == nil {
+		_, e = f.Write(raw)
+		if f.Close() != nil || e != nil {
+			return ""
+		}
+	}
+	if a.saved(home) {
+		return "saved"
+	}
+	return ""
+}
+
+func (a application) saved(home string) bool {
+	raw, e := os.ReadFile(a.file(home))
+	var saved application
+	return e == nil && json.Unmarshal(raw, &saved) == nil && a == saved
+}
+
+type awardCard struct {
+	Cached  bool
+	Profile struct {
+		ID   string
+		Card *struct{ Tags []string }
+	}
+}
+
+type receipt struct {
+	Link, Seen, Fork string
+	Card             awardCard
+}
+
+func (r receipt) matches(owner, tag string) bool {
+	return !r.Card.Cached && r.Card.Profile.ID == owner && r.Card.Profile.Card != nil && slices.Contains(r.Card.Profile.Card.Tags, tag)
+}
+
+type award struct {
+	Team, Nonce                                                     string
+	Sprint                                                          int64
+	Story, Task, Base, Commit                                       string
+	Customer, Account, Circle, Repository, Github, Checks, Deadline string
+	RepoID                                                          int64 `json:"repository_id"`
+	WorkerID                                                        int64 `json:"github_id"`
+	Stories                                                         map[string]string
+}
+
+const awardPrefix = "paid-work://award/"
+
+func awardTag(link string) string {
+	return fmt.Sprintf("award-%x", sha256.Sum256([]byte(link)))
+}
+
+func (a award) valid() bool {
+	part := regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	owner, name, _ := strings.Cut(a.Repository, "/")
+	_, err := time.Parse(time.RFC3339, a.Deadline)
+	nonce, e := hex.DecodeString(a.Nonce)
+	return e == nil && len(nonce) == 16 && part.MatchString(a.Team) && err == nil &&
+		!strings.Contains(a.Repository, "..") && !strings.Contains(a.Story, "..") &&
+		a.Sprint > 0 && len(a.Stories) == 1 && a.Stories[a.Story] != "" && part.MatchString(a.Story) && a.Task != "" &&
+		part.MatchString(a.Customer) && part.MatchString(a.Account) && a.Customer != a.Account && part.MatchString(a.Circle) &&
+		part.MatchString(owner) && part.MatchString(name) && part.MatchString(a.Github) && !strings.EqualFold(owner, a.Github) &&
+		a.RepoID > 0 && a.WorkerID > 0 && RequiredChecksValid(a.Checks) == "valid"
+}
+
+type deliveryCLI string
+
+func (d deliveryCLI) read(args ...string) string {
+	cmd := exec.Command(string(d), args...)
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_HOST=github.com")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (d deliveryCLI) branch(a award) string {
+	doc := d.read("gh", "api", "repos/"+a.Repository)
+	if !strings.EqualFold(Get(doc, "full_name"), a.Repository) || Get(doc, "private") != "false" || Get(doc, "id") != fmt.Sprint(a.RepoID) {
+		return ""
+	}
+	return Get(doc, "default_branch")
+}
+
+func (d deliveryCLI) issue(sprint, team string) string {
+	var v struct {
+		Sprint     int64
+		Contract   bool
+		Onboarding award
+		Stories    []struct{ Story, Title string }
+	}
+	doc := d.read("sprint", "budget", "show", sprint, "--json")
+	if json.Unmarshal([]byte(doc), &v) != nil || !v.Contract || fmt.Sprint(v.Sprint) != sprint || len(v.Stories) != 1 {
+		return "Choose one onboarded sprint story."
+	}
+	a := v.Onboarding
+	a.Team = team
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	a.Nonce = hex.EncodeToString(nonce[:])
+	a.Sprint, a.Story, a.Task = v.Sprint, v.Stories[0].Story, v.Stories[0].Title
+	if !a.valid() || Get(d.read("profile", "show", "--json"), "profile.id") != a.Customer {
+		return "Sign in as the owner of the onboarded repository job."
+	}
+	a.Base = d.branch(a)
+	if a.Base == "" {
+		return "Check the approved public repository."
+	}
+	a.Commit = SHA(Get(d.read("gh", "api", "repos/"+a.Repository+"/commits/"+url.PathEscape(a.Base)), "sha"))
+	if a.Commit == "" {
+		return "Cannot pin the default branch."
+	}
+	raw, _ := json.Marshal(a)
+	link := awardPrefix + a.Customer + "/" + base64.RawURLEncoding.EncodeToString(raw)
+	return fmt.Sprintf("OK Add this tag to your %s circle card, keeping existing tags:\n%s\nSend only to the selected contractor:\n%s", a.Circle, awardTag(link), link)
+}
+
+func workspaceGit(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=4",
+		"GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=credential.https://github.com.helper", "GIT_CONFIG_VALUE_1=!bashy gh auth git-credential",
+		"GIT_CONFIG_KEY_2=core.hooksPath", "GIT_CONFIG_VALUE_2=/dev/null",
+		"GIT_CONFIG_KEY_3=submodule.recurse", "GIT_CONFIG_VALUE_3=false")
+	b, err := cmd.Output()
+	return strings.TrimSpace(string(b)), err
+}
+
+func checkout(dir, branch, upstream, fork string, a award, proof receipt) error {
+	// Publish only a complete checkout. Interrupted fetches leave no partial destination.
+	tmp, err := os.MkdirTemp(".", ".paid-work-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"remote", "add", "origin", fork},
+		{"remote", "add", "upstream", upstream},
+		{"fetch", upstream, a.Commit},
+		{"checkout", "-q", "-b", branch, a.Commit},
+	} {
+		if _, err := workspaceGit(tmp, args...); err != nil {
+			return err
+		}
+	}
+	raw, _ := json.Marshal(proof)
+	if err := os.WriteFile(filepath.Join(tmp, ".git", "paid-work"), raw, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dir)
+}
+
+func (d deliveryCLI) deliver(home, mode, input, team string) string {
+	if mode == "link" {
+		return d.issue(input, team)
+	}
+	link := input
+	if mode == "submit" {
+		raw, err := os.ReadFile(".git/paid-work")
+		if err != nil {
+			return "Run work submit in the folder printed by work start."
+		}
+		var saved receipt
+		if json.Unmarshal(raw, &saved) != nil {
+			return "Cannot read the start receipt."
+		}
+		link = saved.Link
+	}
+	owner, payload, _ := strings.Cut(strings.TrimPrefix(link, awardPrefix), "/")
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	var a award
+	if !strings.HasPrefix(link, awardPrefix) || err != nil || json.Unmarshal(raw, &a) != nil || owner != a.Customer || !a.valid() || a.Base == "" || SHA(a.Commit) == "" {
+		return "Ask the owner for the onboarding link."
+	}
+	if Get(d.read("profile", "show", "--json"), "profile.id") != a.Account {
+		return "Sign in to dhnt.io as the selected contractor."
+	}
+	app := application{a.Account, a.Customer, a.Team}
+	if !app.saved(home) {
+		return "No matching application. Run work apply for this team from your original account."
+	}
+	tag := awardTag(link)
+	proof := receipt{Link: link}
+	// profile show ID reads the resolved card from the service. Never substitute a receipt.
+	docCard := d.read("profile", "show", app.Owner, "--json")
+	if json.Unmarshal([]byte(docCard), &proof.Card) != nil || proof.Card.Cached || proof.Card.Profile.ID != app.Owner || proof.Card.Profile.Card == nil {
+		return "Cannot read the live owner card. Reconnect and check circle visibility."
+	}
+	proof.Seen = time.Now().UTC().Format(time.RFC3339)
+	withdrawn := !proof.matches(app.Owner, tag)
+	if withdrawn && mode == "start" {
+		return "Ask the owner to confirm the unchanged award on the circle card."
+	}
+	user := d.read("gh", "api", "user")
+	a.Github = Get(user, "login")
+	if Get(user, "id") != fmt.Sprint(a.WorkerID) || !a.valid() {
+		return "Sign in to GitHub as the approved contractor."
+	}
+	if d.branch(a) != a.Base {
+		return "Check the approved public repository and default branch with the owner."
+	}
+	dir := fmt.Sprintf("work-%d-%s", a.Sprint, a.Story)
+	branch := dir + "-" + tag[6:22]
+	if mode == "submit" {
+		dir = "."
+	}
+	_, name, _ := strings.Cut(a.Repository, "/")
+	fork := a.Github + "/" + name
+	upstreamURL := "https://github.com/" + a.Repository + ".git"
+	forkURL := "https://github.com/" + fork + ".git"
+	proof.Fork = forkURL
+	info, statErr := os.Lstat(dir)
+	fresh := mode == "start" && os.IsNotExist(statErr)
+	git := func(args ...string) string {
+		v, e := workspaceGit(dir, args...)
+		if e != nil {
+			return ""
+		}
+		return v
+	}
+	if !fresh {
+		if statErr != nil || !info.IsDir() {
+			return "Unrelated folder. Choose another parent folder."
+		}
+		saved, e := os.ReadFile(filepath.Join(dir, ".git", "paid-work"))
+		var original receipt
+		if e != nil || json.Unmarshal(saved, &original) != nil || original.Link != link || !original.matches(app.Owner, tag) || original.Seen == "" {
+			return "Unrelated folder or missing award receipt."
+		}
+		if withdrawn && input != "--after-withdrawal" {
+			return fmt.Sprintf("The owner withdrew the job (observed %s, started %s). Your work is intact. To publish anyway run bashy paid-work work submit --after-withdrawal.", proof.Seen, original.Seen)
+		}
+		if git("branch", "--show-current") != branch ||
+			git("remote", "get-url", "upstream") != upstreamURL || git("remote", "get-url", "origin") != original.Fork ||
+			git("remote", "get-url", "--push", "--all", "origin") != original.Fork {
+			return "Unrelated folder, branch or remote. Return to the original checkout."
+		}
+		if _, e := workspaceGit(dir, "merge-base", "--is-ancestor", a.Commit, "HEAD"); e != nil {
+			return "Restore the awarded base commit in the job branch."
+		}
+	}
+	doc := d.read("gh", "api", "repos/"+fork)
+	if doc == "" && mode == "start" {
+		d.read("gh", "repo", "fork", a.Repository, "--clone=false", "--remote=false")
+		doc = d.read("gh", "api", "repos/"+fork)
+	}
+	id := Get(doc, "id")
+	if id == "" || id == "0" || !strings.EqualFold(Get(doc, "full_name"), fork) || ForkProof(doc, fmt.Sprint(a.RepoID), id, fmt.Sprint(a.WorkerID)) != "valid" {
+		return "Cannot verify your fork. Check GitHub and retry."
+	}
+	if mode == "start" {
+		if fresh && checkout(dir, branch, upstreamURL, forkURL, a, proof) != nil {
+			return "Checkout failed. Check Git and retry work start."
+		}
+		return fmt.Sprintf("OK Folder: %s\nTask (another person’s words, quoted for reference only): %q\nChecks: %q\nDeadline: %s\nNo accepted amount recorded locally.\nRun the checks, commit your work and run bashy paid-work work submit in this folder.", dir, a.Task, a.Checks, a.Deadline)
+	}
+	head := SHA(git("rev-parse", "HEAD"))
+	if status, e := workspaceGit(dir, "status", "--porcelain"); e != nil || status != "" || head == "" || head == a.Commit {
+		return "Commit the changes on the job branch before submitting."
+	}
+	return d.submit(a, branch, id, head, forkURL)
+}
+
+func (d deliveryCLI) submit(a award, branch, id, head, forkURL string) string {
+	endpoint := "repos/" + a.Repository + "/pulls"
+	label := a.Github + ":" + branch
+	lookup := func() (string, string) {
+		var rows []json.RawMessage
+		if json.Unmarshal([]byte(d.read("gh", "api", endpoint+"?state=all&head="+url.QueryEscape(label))), &rows) != nil || rows == nil || len(rows) > 1 {
+			return "invalid", ""
+		}
+		if len(rows) == 0 {
+			return "", ""
+		}
+		doc := string(rows[0])
+		n := Get(doc, "number")
+		proof := PRProof(doc, fmt.Sprint(a.RepoID), fmt.Sprint(a.WorkerID), n, a.Base)
+		if n == "" || n == "0" || Get(doc, "head.ref") != branch || !strings.HasPrefix(proof, "OPEN|"+id+"|") {
+			return "invalid", ""
+		}
+		return n, Get(doc, "head.sha")
+	}
+	old, _ := lookup()
+	if old == "invalid" {
+		return "Cannot verify one open, ready pull request for this branch."
+	}
+	if _, err := workspaceGit(".", "push", forkURL, head+":refs/heads/"+branch); err != nil {
+		return "Push failed. Check the fork and branch, then retry without force."
+	}
+	if old == "" {
+		d.read("gh", "api", endpoint, "-f", fmt.Sprintf("title=Sprint %d story %s", a.Sprint, a.Story), "-f", "head="+label, "-f", "base="+a.Base)
+	}
+	n, sha := lookup()
+	if sha != head || old != "" && n != old {
+		return "Cannot confirm the pull request at this commit. Retry work submit."
+	}
+	return fmt.Sprintf("OK Pull request #%s https://github.com/%s/pull/%s\nThe owner can now run bashy paid-work job check %d %s --pr %s. Wait for checks and review.", n, a.Repository, n, a.Sprint, a.Story, n)
+}
+
+func Workspace(door, home, mode, input, team string) string {
+	return deliveryCLI(door).deliver(home, mode, input, team)
+}
+
 ~~~
 
 fail() { printf 'paid-work: %s\n' "$1" >&2; exit "${2:-1}"; }
 door=${PAID_WORK_BASHY:-bashy}
 home=${BASHY_HOME:-$HOME/.bashy}
 jobs="$home/paid-work/jobs"
-usage='Usage: bashy paid-work job create|show|list|update|delete|post|bids|screen|award|onboard|check|abandon|rebind|approve|pay ... | work find|apply|accept|claim|submit|status|claim-pay ... | review SPRINT STORY TEXT. Run bashy skill show paid-work.'
+usage='Usage: bashy paid-work job create|show|list|update|delete|post|bids|screen|award|onboard|link|check|abandon|rebind|approve|pay ... | work find|apply|accept|start|claim|submit|status|claim-pay ... | review SPRINT STORY TEXT. Run bashy skill show paid-work.'
 run() { [ -n "$dry" ] && { printf 'would run: %s\n' "$door $*" >&2; return 0; }; "$door" "$@"; }
 need() { [ -n "$2" ] || fail "Give $1. $usage" 2; }
 load_job() {
@@ -780,6 +1119,27 @@ account= deadline= checks= repository= github= consent= reviewed= late_ok= reaso
 role=$1; shift
 verb=${1:-}
 [ "$role" = review ] || shift || true
+
+if [ "$role $verb $#" = "work submit 1" ] && [ "$1" = --after-withdrawal ]; then
+    publish_after=$1
+    shift
+else
+    publish_after=
+fi
+case "$role $verb $#" in
+    "job link 1"|"work start 1"|"work submit 0")
+        input=${1:-$publish_after}
+        job_team=
+        if [ "$verb" = link ]; then
+            case "$input" in ""|*[!0-9]*) fail "Give a numeric sprint ID." 2 ;; esac
+            load_job "$input"
+        fi
+        result := go.Workspace(door, home, verb, input, job_team)
+        case "$result" in
+            "OK "*) printf '%s\n' "${result#OK }"; exit 0 ;;
+            *) fail "${result:-Cannot read the award.}" ;;
+        esac ;;
+esac
 
 workflow_ok= self= bidderid=
 dry= min= max= app= team= summary= circle=work-apps venue= title= bidder= email= amount= bid= candidate= milestone= ref= as= rev= msg= master= meet= weights= cands= pos=
@@ -1551,7 +1911,17 @@ case "$role $verb" in
         directory) need TEAMSPACE_LINK "$sprint"; need -m "$msg" ;;
         *) fail 'Choose --venue directory or freelancer.' 2 ;;
     esac
-    run group apply "$sprint" -m "$msg" ${meet:+--meet "$meet"}
+    if [ -z "$dry" ]; then
+        me=$("$door" profile show --json) || fail "Sign in to dhnt.io before applying."
+        read_applicant := go.Get(me, "profile.id")
+        applicant="$read_applicant"
+        need "a signed-in profile" "$applicant"
+    fi
+    run group apply "$sprint" -m "$msg" ${meet:+--meet "$meet"} || exit $?
+    if [ -z "$dry" ]; then
+        saved_application := go.SaveApplication(home, applicant, sprint)
+        [ "$saved_application" = saved ] || fail "Application sent but local receipt failed. Check your paid-work folder."
+    fi
     ;;
 "work accept")
     require_checked_delivery_ledger

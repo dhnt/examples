@@ -71,6 +71,7 @@ case "$1 $2" in
             freelancer) printf '{"status":"sent"}\n' ;;
         esac ;;
     "agent show") case "$3" in "Pat Lee"|pat) ;; *) exit 1 ;; esac; printf '{}\n' ;;
+    "profile show") echo '{"profile":{"id":"worker"}}' ;;
     "profile card"|"shape scope"|"member invite"|"contacts add"|"group open"|"group apply") printf '{}\n' ;;
     "group candidates") printf '{"hiring":true,"candidates":[{"email":"pat@example.test"}]}\n' ;;
     "chat send") printf 'to · sent · msg-1\n' ;;
@@ -83,6 +84,7 @@ esac
 type rig struct {
 	t         *testing.T
 	bin, home string
+	dir       string
 	door, log string
 	budget    string
 	pending   string
@@ -110,9 +112,12 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) run(args ...string) (string, int) {
 	r.t.Helper()
-	cmd := exec.Command(r.bin, append([]string{"--bashsharp", "paid-work.bsh"}, args...)...)
+	script, _ := filepath.Abs("paid-work.bsh")
+	cmd := exec.Command(r.bin, append([]string{"--bashsharp", script}, args...)...)
+	cmd.Dir = r.dir
 	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
+		"PATH=" + r.home + "/bin:" + os.Getenv("PATH"),
+		"BASHY_APPS_PATH=", "BASHY_APPS_DIR=" + r.home + "/apps", "BASHY_FLEET_DIR=" + r.home + "/fleet",
 		"HOME=" + r.home,
 		"BASHY_HOME=" + filepath.Join(r.home, ".bashy"),
 		"BASHY_HINTS=off",
@@ -225,7 +230,7 @@ func TestPaidWorkJobComposesVerbs(t *testing.T) {
 	if out, code := r.run("work", "apply", "https://niwota.info/teamspace/p-owner/work-team", "-m", "I can shape it", "--meet", "https://meet.example.test/x"); code != 0 {
 		t.Fatalf("apply exited %d: %s", code, out)
 	}
-	r.checkCalls("group\tapply\thttps://niwota.info/teamspace/p-owner/work-team\t-m\tI can shape it\t--meet\thttps://meet.example.test/x")
+	r.checkCalls("profile\tshow\t--json", "group\tapply\thttps://niwota.info/teamspace/p-owner/work-team\t-m\tI can shape it\t--meet\thttps://meet.example.test/x")
 	if out, code := r.run("work", "apply", "p-owner/work-team"); code != 2 || !strings.Contains(out, "Give -m") {
 		t.Fatalf("apply without -m must name the flag: %d %s", code, out)
 	}

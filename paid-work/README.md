@@ -89,16 +89,30 @@ Start with the [contractor page](CONTRACTOR.md): what you need, how you apply, d
 
 Use a future UTC timestamp in RFC 3339 format for `DEADLINE_UTC`.
 
-## Contractor: deliver
+## Owner prepares the private award link
 
-    bashy gh repo fork OWNER/REPO --clone=false
-    bashy gh repo clone LOGIN/REPO && cd REPO
-    git switch -c BRANCH
-    # do the work, commit
-    git push -u origin BRANCH
-    bashy gh pr create --repo OWNER/REPO --head LOGIN:BRANCH --title "TITLE" --body "TEXT"
+    bashy paid-work job link SPRINT
+    bashy profile card show --circle CIRCLE --json
 
-Send the pull request number to the owner. That is the whole delivery. `work claim`, `work submit`, `work status` and `work claim-pay` are for a contractor who works on the owner's own board.
+Add the printed `award-…` tag to your named circle card. The command below replaces the tag list, so include every existing tag you want to keep. For an empty list, use just the new tag. If the card needs a name, include `name=NAME`.
+
+    bashy profile card set --circle CIRCLE 'tags=EXISTING_TAGS,NEW_TAG'
+
+Send the link privately to the winner. It contains the story title and account IDs in readable form. Keep prices and private details out of the title. Each new link has a fresh random value and omits the budget and bid. Keep the same link for retries. Running `job link` again after the default branch moves pins a different commit. To withdraw a link remove its tag. Agree on any changes before issuing a new link.
+
+## Contractor delivers from a public fork
+
+Use the same account and Bashy home where you ran `work apply`. Start matches the owner and team against your saved application. Earlier versions did not save an application receipt. From the folder where you keep projects, run
+
+    bashy paid-work work start LINK
+
+This checks both sign-ins and the tag on the owner's resolved profile card. If another card is shown, ask the owner to check circle visibility. Start creates or reuses your same-name GitHub fork. Run it again from the same parent to resume. In the printed folder, read the task, make the change, run the agreed checks and commit. Then run
+
+    bashy paid-work work submit
+
+Start saves the link, owner card tags and time under `.git`. Both commands require a live card read. If the owner withdraws the job, submit reports when it observed the withdrawal and keeps your work. Decide whether to publish the work. Only if you choose to proceed, run `bashy paid-work work submit --after-withdrawal`. This does not guarantee acceptance or payment.
+
+The pull request appears in the owner's repository with its number, sprint and story. Wait for checks and review. For a repair, commit again on the same branch and repeat submit. The owner's check records delivery. The longer `work submit SPRINT STORY ...` form still requires board access.
 
 ## Owner: check, approve
 

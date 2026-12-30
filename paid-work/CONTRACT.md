@@ -20,11 +20,12 @@
 
 ## Part B2: public workspace start
 
-10. A signed-in, onboarded contractor starts a public job from a clean HOME with no questions: reuse or create a verified fork, clone or continue an identified checkout, set the shape remotes needed by submit, load the sprint, check tools, claim the story and print the folder and brief. Opening an agent is optional.
-11. Missing sign-in or acceptance stops before any change and names the single missing step. Circle membership by itself grants no repository access.
-12. A restart after each step continues without replacing or resetting existing work. An unrelated folder is refused. Submission from the resulting folder needs no further setup.
+1. After onboarding, the owner runs `job link SPRINT` for one story. The private link binds the owner's profile, selected profile and GitHub login and ID, repository and ID, default branch and commit, sprint, story, task, checks and deadline. The owner adds its digest tag to their circle card. The link includes a fresh random 128-bit nonce and no price. Successful directory apply saves the signed-in applicant, owner and team locally. Only this binding authorizes a link. Removing the tag withdraws the award link. A change requires renewed agreement.
+2. `work start LINK` and bare `work submit` require the owner profile's matching tag, the two selected sign-ins and the same public repository and default branch before writing. Start creates or verifies the contractor's fork, checks out the pinned commit on a job branch and prints the folder and brief. Retry preserves local changes. Refuse unrelated folders, branches and forks.
+3. From that clean checkout submit pushes committed work to the verified fork without force. It opens or reuses one ready pull request in the owner's repository and verifies the exact head. Print its number, link and next step. The owner still runs job check and reviews the change. No contractor board write, automatic local checks or shape setup is required.
 
-Integration finding: there is no `sprint load` command. `sprint show` can derive a local card from a checkout, but that card has no approved repository, GitHub login, account or consent: `sprint budget onboard` stores those on the owner's host card. A clean contractor HOME therefore cannot validate acceptance or learn the approved repository before forking. B2 stops before implementation until bashy supplies a contractor-readable, owner-authoritative job record.
+4. Read the owner card live on each start and submit. Refuse unavailable or cached results, even with a local receipt. Save the link, observed owner card and UTC time at checkout. If a live card loses the tag, preserve all work, report withdrawal and the observation time, and require explicit `work submit --after-withdrawal` to continue.
+5. Use GitHub numeric IDs to verify the repository, person and fork parent even across login changes. Keep the independent owner checks in B1 for the exact PR head and head repository owner. Use only validated GitHub paths, a full hex commit and generated folder and branch names. Run no hooks or submodules. Quote control characters, label task text as another person's words and report when no accepted amount is recorded locally.
 
 ## Part C: second round with the same contractor
 
