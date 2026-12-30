@@ -756,6 +756,8 @@ func TestPrivateRule(t *testing.T) {
 			"missing private: code/README.md:2 — a home path; code/README.md:3 — a home path — remove it before the post or the repository is public"},
 		{"a local address in the post", withPost("A page that shows the year month by month.", "Served from http://192.168.1.20:8080 and http://printer.local/."),
 			"missing private: post.md:9 — a local network address — remove it before the post or the repository is public"},
+		{"localhost setup prose", withPost("Weekend work with plain HTML.", "Weekend work with plain HTML.\nTo run it: `npm start`, then open http://localhost:3000 or http://127.0.0.1:3000/."),
+			"ok private: nothing found in 2 files"},
 		{"a binary file is skipped", map[string]string{"post.md": goodPost, "code/shot.png": "\x89PNG\x00\x10" + key + "\n", "code/README.md": "# Archive\n"},
 			"ok private: nothing found in 2 files"},
 	} {

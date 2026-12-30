@@ -114,7 +114,9 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     placeholder such as `your…`, `example…`, `xxxx…`), an e-mail address
     (other than at `example.com`, `.org`, `.net`), a home path
     (`/Users/…`, `/home/…` other than a service account, `C:\Users\…`), a
-    local network address, a local machine name, or a secret file
+    local network address (`localhost` and loopback addresses are not
+    one: setup prose may name them, rule 13 still judges their form), a
+    local machine name, or a secret file
     (`.env`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `.netrc`). `missing`
     names file, line and kind of up to three findings and the count, never
     the finding itself ("remove it before the post or the repository is
