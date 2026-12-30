@@ -301,7 +301,121 @@ func sanitizeSlice(in []string) []string {
 	return out
 }
 
-// LoadRules reads and validates a challenge-rules-1 JSON file.
+type finderRulesDoc struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Site             string `json:"site"`
+	ChallengeURL     string `json:"challenge_url"`
+	ContestRulesURL  string `json:"contest_rules_url"`
+	OfficialRulesURL string `json:"official_rules_url"`
+	DateRead         string `json:"date_read"`
+	GoverningOrder   string `json:"governing_order"`
+	Dates            struct {
+		OpensAt          string `json:"opens_at"`
+		ClosesAt         string `json:"closes_at"`
+		WinnersAnnounced string `json:"winners_announced"`
+	} `json:"dates"`
+	Eligibility struct {
+		TeamAllowed          bool   `json:"team_allowed"`
+		MinAgeYears          int    `json:"min_age_years"`
+		LanguageForPrizes    string `json:"language_for_prizes"`
+		AIHelpAllowed        bool   `json:"ai_help_allowed"`
+		MaxEntriesPerPrompt  int    `json:"max_entries_per_prompt"`
+		PriorWorkRule        string `json:"prior_work_rule"`
+	} `json:"eligibility"`
+	Prompts []struct {
+		ID                 string   `json:"id"`
+		Title              string   `json:"title"`
+		RequiredTags       []string `json:"required_tags"`
+		RequiredHeadings   []string `json:"required_headings"`
+		OptionalHeadings   []string `json:"optional_headings"`
+		RequiresPublicRepo bool     `json:"requires_public_repo"`
+		RequiresDemo       bool     `json:"requires_demo"`
+		JudgingCriteria    []string `json:"judging_criteria"`
+	} `json:"prompts"`
+}
+
+func convertFinderRules(raw []byte) (*RulesDoc, bool) {
+	var f finderRulesDoc
+	if err := json.Unmarshal(raw, &f); err != nil || f.ChallengeURL == "" || len(f.Prompts) == 0 {
+		return nil, false
+	}
+	team := "no"
+	if f.Eligibility.TeamAllowed {
+		team = "yes"
+	}
+	ai := "no"
+	if f.Eligibility.AIHelpAllowed {
+		ai = "yes"
+	}
+	minAge := FlexString("not found")
+	if f.Eligibility.MinAgeYears > 0 {
+		minAge = FlexString(strconv.Itoa(f.Eligibility.MinAgeYears))
+	}
+	var rulesURLs []string
+	for _, u := range []string{f.ContestRulesURL, f.OfficialRulesURL} {
+		if strings.TrimSpace(u) != "" {
+			rulesURLs = append(rulesURLs, u)
+		}
+	}
+	var prompts []PromptSpec
+	for _, p := range f.Prompts {
+		var reqSec, optSec, needs []string
+		for _, h := range p.RequiredHeadings {
+			reqSec = append(reqSec, strings.TrimSpace(strings.TrimLeft(h, "#")))
+		}
+		for _, h := range p.OptionalHeadings {
+			optSec = append(optSec, strings.TrimSpace(strings.TrimLeft(h, "#")))
+		}
+		if p.RequiresPublicRepo {
+			needs = append(needs, "public_code")
+		}
+		if p.RequiresDemo {
+			needs = append(needs, "demo")
+		}
+		maxEnt := f.Eligibility.MaxEntriesPerPrompt
+		if maxEnt <= 0 {
+			maxEnt = 1
+		}
+		prompts = append(prompts, PromptSpec{
+			ID:               p.ID,
+			Title:            p.Title,
+			EntriesMax:       maxEnt,
+			Tags:             p.RequiredTags,
+			RequiredSections: reqSec,
+			OptionalSections: optSec,
+			Needs:            needs,
+			Judging:          p.JudgingCriteria,
+		})
+	}
+	var notes []string
+	if f.GoverningOrder != "" {
+		notes = append(notes, f.GoverningOrder)
+	}
+	if f.Eligibility.PriorWorkRule != "" {
+		notes = append(notes, f.Eligibility.PriorWorkRule)
+	}
+	return &RulesDoc{
+		Schema:          RulesSchema,
+		Name:            f.Name,
+		Site:            f.Site,
+		URL:             f.ChallengeURL,
+		RulesURLs:       rulesURLs,
+		ReadOn:          f.DateRead,
+		Starts:          f.Dates.OpensAt,
+		Ends:            f.Dates.ClosesAt,
+		WinnersOn:       f.Dates.WinnersAnnounced,
+		Team:            team,
+		MinAge:          minAge,
+		AIAllowed:       ai,
+		Language:        f.Eligibility.LanguageForPrizes,
+		Prompts:         prompts,
+		CreditPriorWork: f.Eligibility.PriorWorkRule != "",
+		Notes:           notes,
+	}, true
+}
+
+// LoadRules reads and validates a challenge-rules-1 JSON file (or challenge-finder's rules record).
 func LoadRules(path string) (*RulesDoc, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("missing --rules FILE; pass --rules /path/to/rules.json")
@@ -313,6 +427,11 @@ func LoadRules(path string) (*RulesDoc, error) {
 	var doc RulesDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("rules file %q is not valid JSON (%v); write it in challenge-rules-1 format", path, err)
+	}
+	if doc.Schema == "" {
+		if converted, ok := convertFinderRules(raw); ok {
+			doc = *converted
+		}
 	}
 	if doc.Schema != RulesSchema {
 		return nil, fmt.Errorf("rules file %q has schema %q, want %q; convert it to challenge-rules-1 format", path, CleanText(doc.Schema), RulesSchema)

@@ -12,9 +12,10 @@ stand-in data, stand-in scripts, fixed clocks, and fictitious people.
 - `rules.json` — one file per challenge, schema `challenge-rules-1`
   (`name`, `site`, `url`, `rules_urls`, `read_on`, `starts`, `ends` as
   RFC 3339 with zone, `winners_on`, `team`, `min_age`, `ai_allowed`,
-  `language`, `prompts[]`, `prizes[]`, `credit_prior_work`, `notes[]`).
-  Any fact absent from the challenge's own pages is `"not found"`, never
-  guessed.
+  `language`, `prompts[]`, `prizes[]`, `credit_prior_work`, `notes[]`),
+  or `challenge-finder`'s detailed `data/<id>.rules.json` record (mapped
+  into `challenge-rules-1` in memory). Any fact absent from the
+  challenge's own pages is `"not found"`, never guessed.
 - `state.json` — one small resumable file per challenge, schema
   `challenge-guide-state-1` (`ready_on`, `stage`, `submitted`, `sent`,
   plus the decisions, ideas, votes, links, and validation hashes recorded

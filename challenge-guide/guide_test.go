@@ -114,6 +114,15 @@ func TestSkillHelpAndBadInputs(t *testing.T) {
 			t.Fatalf("expected exit 2 for %s, got code=%d err=%s", forbidden, code, errStr)
 		}
 	}
+
+	// Also accepts challenge-finder's data/<id>.rules.json format seamlessly.
+	finderRules := filepath.Join("..", "challenge-finder", "data", "dev-new-year-2026-12-30.rules.json")
+	if _, err := os.Stat(finderRules); err == nil {
+		code, out, errStr = runCLI(t, "init", "--rules", finderRules, "--state", filepath.Join(tmp, "from-finder.json"), "--now", "2026-12-30T12:00:00-08:00")
+		if code != 0 || !strings.Contains(out, "mode:       alone") {
+			t.Fatalf("expected finder rules record compatibility, got code=%d err=%s out=%s", code, errStr, out)
+		}
+	}
 }
 
 func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
