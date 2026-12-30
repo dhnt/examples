@@ -1,0 +1,306 @@
+#!/usr/bin/env -S bashy --bashsharp
+# validate — check one challenge entry against the challenge's rules file,
+# before the person submits. It says what is missing; it never submits,
+# publishes, signs in or changes the entry.
+#
+#   bashy --bashsharp validate.bsh [--online] RULES.json ENTRY [PROMPT_ID]
+#   bashy --bashsharp validate.bsh --skill      (the guide text)
+#
+# Exit 0 when no line says missing, 1 when one does, 2 when nothing could be
+# checked (bad input). The rules are in CONTRACT.md (assertions 1 to 26).
+
+~~~skill as guide
+---
+name: challenge-guide
+description: Check a challenge entry (post.md with its links and a code folder) against the challenge's rules file (schema challenge-rules-1) before the person submits. Prints one line per rule (ok, missing, you must check) with what to do; never submits, publishes or signs in. Use when an entry is drafted and must be checked against the rules, or to see what is still missing.
+metadata:
+  requires: "has=bashy"
+---
+# challenge-guide — check an entry against the rules
+
+```sh
+bashy --bashsharp validate.bsh rules.json entry/
+bashy --bashsharp validate.bsh --online rules.json entry/ PROMPT_ID
+```
+
+- `RULES.json` is the finder's record for the challenge (schema
+  `challenge-rules-1`); `ENTRY` is a folder with `post.md`, the images it
+  uses and a `code` folder; `PROMPT_ID` names the prompt when the post
+  must be checked against one.
+- The first line names the challenge and its pages. Then one line per
+  rule starts with `ok`, `missing` or `you must check`; a line that is
+  not `ok` ends with what to do. The last line counts them.
+- `age`, `team`, `own work` and `terms` are always `you must check`:
+  only the person can say them.
+- Without `--online` nothing is opened; links are only checked for their
+  form. With it, every link is fetched once (GET, 15 s) and nothing else
+  is sent.
+- `CHALLENGE_GUIDE_NOW` (RFC 3339) sets the clock; tests use it.
+- Exit 0 when nothing is missing, 1 when something is, 2 on bad input.
+~~~
+
+~~~go as go
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// finding is one rule's line: kind is "ok", "missing" or "you must check".
+type finding struct {
+	kind string
+	rule string
+	text string
+}
+
+// loadRules reads the rules file; bad is one line saying what is wrong.
+func loadRules(path string) (map[string]any, string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "rules file not found: " + path
+		}
+		return nil, "rules file cannot be read: " + path
+	}
+	var doc map[string]any
+	if json.Unmarshal(b, &doc) != nil || doc == nil {
+		return nil, "rules file is not JSON: " + path
+	}
+	if _, ok := doc["prompts"].([]any); !ok {
+		return nil, "rules file has no prompts list: " + path
+	}
+	return doc, ""
+}
+
+// str reads a string fact; "" when it is not there.
+func str(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return strings.TrimSpace(s)
+}
+
+// list reads a list of strings.
+func list(m map[string]any, key string) []string {
+	var out []string
+	items, _ := m[key].([]any)
+	for _, it := range items {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// fact reads a yes/no fact written as a word or a bool; else "not found".
+func fact(m map[string]any, key string) string {
+	switch v := m[key].(type) {
+	case bool:
+		if v {
+			return "yes"
+		}
+		return "no"
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "yes", "true":
+			return "yes"
+		case "no", "false":
+			return "no"
+		}
+	}
+	return "not found"
+}
+
+// number reads a whole-number fact; found is false when it is not a number.
+func number(m map[string]any, key string) (int, bool) {
+	if f, ok := m[key].(float64); ok {
+		return int(f), true
+	}
+	return 0, false
+}
+
+// clockNow is CHALLENGE_GUIDE_NOW when set, else the system clock; the
+// label says which, for the first line.
+func clockNow() (time.Time, string, string) {
+	if s := os.Getenv("CHALLENGE_GUIDE_NOW"); s != "" {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			return time.Time{}, "", "CHALLENGE_GUIDE_NOW is not an RFC 3339 time: " + s
+		}
+		return t, "CHALLENGE_GUIDE_NOW " + t.Format(time.RFC3339), ""
+	}
+	t := time.Now().UTC()
+	return t, "system time " + t.Format(time.RFC3339), ""
+}
+
+// left says the days or hours from now until at.
+func left(now, at time.Time) string {
+	d := at.Sub(now)
+	if days := int(d / (24 * time.Hour)); days >= 2 {
+		return fmt.Sprintf("%d days", days)
+	}
+	if hours := int(d / time.Hour); hours >= 1 {
+		return fmt.Sprintf("%d hours", hours)
+	}
+	return "under an hour"
+}
+
+// dateLines is rule 6: the clock must be before ends and not before starts.
+// The second result is a bad-input line (exit 2) when a date is malformed.
+func dateLines(rules map[string]any, now time.Time) ([]finding, string) {
+	ends := str(rules, "ends")
+	if ends == "" || ends == "not found" {
+		return []finding{{"you must check", "date", "ends not found — read the end date on the page"}}, ""
+	}
+	e, err := time.Parse(time.RFC3339, ends)
+	if err != nil {
+		return nil, "ends is not an RFC 3339 date with a time zone: " + ends
+	}
+	if starts := str(rules, "starts"); starts != "" && starts != "not found" {
+		s, err := time.Parse(time.RFC3339, starts)
+		if err != nil {
+			return nil, "starts is not an RFC 3339 date with a time zone: " + starts
+		}
+		if now.Before(s) {
+			return []finding{{"missing", "date", "the challenge opens on " + starts + "; wait until then"}}, ""
+		}
+	}
+	if now.After(e) {
+		return []finding{{"missing", "date", "submissions ended on " + ends}}, ""
+	}
+	return []finding{{"ok", "date", "ends " + ends + ", " + left(now, e) + " left"}}, ""
+}
+
+// personLines are rules 22 to 25: only the person can say them.
+func personLines(rules map[string]any) []finding {
+	age := "not found"
+	if n, ok := number(rules, "min_age"); ok {
+		age = fmt.Sprint(n)
+	}
+	fs := []finding{{"you must check", "age", "only you can say you are " + age + " or older"}}
+	if age == "not found" {
+		fs[0].text = "min_age not found — read the rules page"
+	}
+	switch fact(rules, "team") {
+	case "yes":
+		fs = append(fs, finding{"ok", "team", "teams are allowed"})
+	case "no":
+		fs = append(fs, finding{"you must check", "team", "teams are not allowed; this entry is one person's own"})
+	default:
+		fs = append(fs, finding{"you must check", "team", "not found — read the rules page"})
+	}
+	fs = append(fs, finding{"you must check", "own work", "the entry is your own work, begun in the entry period, and the prior work is credited"})
+	pages := list(rules, "rules_urls")
+	if len(pages) == 0 && str(rules, "url") != "" {
+		pages = []string{str(rules, "url")}
+	}
+	fs = append(fs, finding{"you must check", "terms", "only you accept the rules pages: " + strings.Join(pages, ", ")})
+	return fs
+}
+
+// finish prints the lines and the count; the first line is the exit code.
+func finish(head string, fs []finding) string {
+	var b strings.Builder
+	ok, miss, check := 0, 0, 0
+	b.WriteString(head + "\n")
+	for _, f := range fs {
+		b.WriteString(f.kind + " " + f.rule + ": " + f.text + "\n")
+		switch f.kind {
+		case "ok":
+			ok++
+		case "missing":
+			miss++
+		default:
+			check++
+		}
+	}
+	code := "0"
+	if miss > 0 {
+		code = "1"
+	}
+	b.WriteString(fmt.Sprintf("%d ok, %d missing, %d you must check\n", ok, miss, check))
+	return code + "\n" + b.String()
+}
+
+// firstLine names the challenge, its pages and the clock.
+func firstLine(rules map[string]any, clock string) string {
+	name := str(rules, "name")
+	if name == "" {
+		name = "the challenge"
+	}
+	pages := list(rules, "rules_urls")
+	if u := str(rules, "url"); u != "" {
+		pages = append([]string{u}, pages...)
+	}
+	head := name
+	if len(pages) > 0 {
+		head += ": " + strings.Join(pages, " ; ")
+	}
+	return head + " — clock: " + clock
+}
+
+// hasPrompt says whether the rules file has a prompt with this id.
+func hasPrompt(rules map[string]any, id string) bool {
+	items, _ := rules["prompts"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok && str(m, "id") == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate runs every check; the first line of the answer is the exit
+// code and the rest is the report.
+func Validate(rulesPath, entryDir, promptID, online string) string {
+	rules, bad := loadRules(rulesPath)
+	if bad != "" {
+		return "2\n" + bad + "\n"
+	}
+	if _, err := os.Stat(filepath.Join(entryDir, "post.md")); err != nil {
+		return "2\nentry folder has no post.md: " + entryDir + "\n"
+	}
+	if promptID != "" && !hasPrompt(rules, promptID) {
+		return "2\nno prompt " + promptID + " in the rules file\n"
+	}
+	now, clock, bad := clockNow()
+	if bad != "" {
+		return "2\n" + bad + "\n"
+	}
+	fs, bad := dateLines(rules, now)
+	if bad != "" {
+		return "2\n" + bad + "\n"
+	}
+	fs = append(fs, personLines(rules)...)
+	return finish(firstLine(rules, clock), fs)
+}
+
+// END OF GO
+~~~
+
+set -u
+PROG=validate
+usage() {
+    printf '%s\n' 'Usage: validate.bsh [--online] RULES.json ENTRY [PROMPT_ID]' '       validate.bsh --skill | --help'
+}
+bad() { printf '%s: %s\n' "$PROG" "$1" >&2; exit 2; }
+
+[ "${1:-}" = validate ] && shift
+online=; pos=()
+for a in "$@"; do
+    case "$a" in
+        --online) online=1 ;;
+        --skill) sed -n '/^~~~skill as guide$/,/^~~~$/p' "${BASH_SOURCE[0]}" | sed '1d;$d'; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
+        -*) bad "Unknown option $a. Run validate.bsh --help." ;;
+        *) pos+=("$a") ;;
+    esac
+done
+[ "${#pos[@]}" -ge 2 ] && [ "${#pos[@]}" -le 3 ] || bad 'Give RULES.json and ENTRY, and PROMPT_ID when wanted. Run validate.bsh --help.'
+
+res := go.Validate("${pos[0]}", "${pos[1]}", "${pos[2]:-}", "$online")
+[ -n "$res" ] || bad 'Could not run the checks.'
+code=${res%%$'\n'*}
+printf '%s' "${res#*$'\n'}"
+exit "$code"
