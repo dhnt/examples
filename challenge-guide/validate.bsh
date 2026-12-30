@@ -754,12 +754,21 @@ func opened(status string) bool {
 	return strings.HasPrefix(status, "2") || strings.HasPrefix(status, "3")
 }
 
+// inPage says whether a target is an anchor of the post or a mail
+// address: of the right form, never opened.
+func inPage(target string) bool {
+	return strings.HasPrefix(target, "#") || strings.HasPrefix(strings.ToLower(target), "mailto:")
+}
+
 // linkLines are rules 13 and 14: the form of every link, then, with
 // --online, whether each answers.
 func linkLines(p post, online bool) []finding {
 	var good []link
 	var bad []string
 	for _, l := range linksOf(p.body) {
+		if inPage(l.target) {
+			continue
+		}
 		if l.image && !web(l.target) {
 			continue // a picture file beside post.md is not a link (rule 20)
 		}

@@ -73,7 +73,9 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     `user:password@`, and not an address of this computer or a local network
     (`localhost`, `127.*`, `10.*`, `172.16–31.*`, `192.168.*`, `169.254.*`,
     `*.local`, `*.internal`, `*.lan`, `*.home`): readers cannot open those.
-    An image whose target is a file beside `post.md` is not a link. A target
+    An image whose target is a file beside `post.md` is not a link; an
+    anchor of the post (`#name`) or a mail address (`mailto:`) has the right
+    form and is never opened. A target
     that is not a web address is `missing` too. `missing` names each bad
     link and what to change.
 14. Without `--online` a post whose links have the right form is

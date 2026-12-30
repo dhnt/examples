@@ -581,6 +581,14 @@ func TestLinksRule(t *testing.T) {
 	if strings.Contains(out, "admin:pw") {
 		t.Fatalf("a user name and password of the post are never printed back:\n%s", out)
 	}
+	// an anchor of the post and a mail address have the right form; they are not links to open
+	f = newFixture(t, goodRules, withPost("Weekend work with plain HTML.",
+		"Weekend work with plain HTML. See [the demo](#demo) or [write us](mailto:team@example.com)."))
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "links"); got != "you must check links: 2 links not opened — run with --online or open each" {
+		t.Fatalf("anchor and mail address:\n got %q", got)
+	}
 	f = newFixture(t, goodRules, postFiles(noLinkPost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "links"); got != "ok links: none" {
@@ -880,6 +888,21 @@ func TestOnlineLinks(t *testing.T) {
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if st.asked(page) != 1 || st.asked(repo) != 1 {
 		t.Fatalf("without --online nothing is opened, got %v", st.seen)
+	}
+
+	// an anchor and a mail address are never fetched
+	onlineWithAnchor := goodFiles()
+	onlineWithAnchor["post.md"] = strings.Replace(onlinePost, "Weekend work with plain HTML.",
+		"Weekend work with plain HTML. See [the demo](#demo) or [write us](mailto:team@example.com).", 1)
+	f = newFixture(t, onlineRules, onlineWithAnchor)
+	f.env = proxy
+	out, code = f.run("2027-01-10T10:00:00Z", "--online")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "links"); got != "ok links: 2 links opened" {
+		t.Fatalf("anchor and mail address online: %q", got)
+	}
+	if st.asked(page) != 2 || st.asked(repo) != 2 {
+		t.Fatalf("only the two web links are fetched, got %v", st.seen)
 	}
 
 	st.status[repo] = 404
