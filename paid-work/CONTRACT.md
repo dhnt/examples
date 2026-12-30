@@ -26,6 +26,11 @@
 
 Integration finding: there is no `sprint load` command. `sprint show` can derive a local card from a checkout, but that card has no approved repository, GitHub login, account or consent: `sprint budget onboard` stores those on the owner's host card. A clean contractor HOME therefore cannot validate acceptance or learn the approved repository before forking. B2 stops before implementation until bashy supplies a contractor-readable, owner-authoritative job record.
 
+## Part C: second round with the same contractor
+
+14. `job award` records the award but sends no new circle invitation when the applicant is already an active member of the job circle.
+15. `job onboard` takes a missing `--repository`, `--github`, `--account` or `--checks` from the job with the same contractor whose recorded onboarding is newest, and prints the reused values. Each onboarding records its own order number, so saving a job file again later (for example with `job update`) never changes which onboarding counts as newest. `--deadline` and `--consent` are always given fresh for the new sprint. The numeric GitHub repository and contractor IDs are read from GitHub on every onboarding and never copied from the earlier job. When two jobs share the newest record, onboarding reuses neither and asks for explicit terms.
+
 ## First test
 
 1. Use a public repository with one branch.

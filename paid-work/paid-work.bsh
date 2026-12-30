@@ -17,7 +17,7 @@ Owner:
     bashy paid-work job screen SPRINT                 (the candidates who applied on the team page)
     bashy paid-work job award SPRINT --bidder AGENT --email EMAIL --amount N [--bid BID_ID]
     bashy paid-work job award SPRINT --bidder AGENT --bidder-id VENUE_ID --bid BID_ID --amount N --workflow-compatible
-    bashy paid-work job onboard SPRINT --email MEMBER --account PROFILE_ID --deadline RFC3339 --checks TEXT [--repository OWNER/REPO --github LOGIN --consent]
+    bashy paid-work job onboard SPRINT --deadline RFC3339 [--email MEMBER --account PROFILE_ID --checks TEXT --repository OWNER/REPO --github LOGIN --consent]
     bashy paid-work job check SPRINT STORY --pr N [--late-ok REASON]
     bashy paid-work job abandon SPRINT STORY --reason TEXT
     bashy paid-work job rebind SPRINT STORY --pr N --reason TEXT
@@ -44,9 +44,15 @@ Admin:
 A directory posting opens the team page for
 applications: a signed-in dhnt member applies there or proposes a meeting
 (`work apply`), and the owner reads the list (`job screen`) and picks whom to
-follow up, then invites the selected account to the circle. Repository work
-in this part uses a public repository, the contractor's fork and a pull request;
-onboarding grants no repository write access.
+follow up, then invites the selected account to the circle. Put the
+contractor page link (CONTRACTOR.md beside the README) in the job summary
+so applicants find it on the team page. No new
+invitation is sent when they are already an active member of the circle.
+Repository work in this part uses a public repository, the contractor's fork
+and a pull request; onboarding grants no repository write access. A second
+round with the same contractor reuses an omitted --repository, --github,
+--account or --checks from their last job and prints it; --deadline is
+always new and --consent is still required for a repository.
 
 For repository work, checks are comma separated `name@app-id` entries. The
 contractor works on their own computer: fork the repository, push a branch to
@@ -697,6 +703,29 @@ func SameLogin(a, b string) string {
  return "no"
 }
 
+// MemberActive reports whether the roster lists the email as an active
+// member of the circle, so a second award sends no new invitation.
+// The roster is `bashy member ls --circle CIRCLE --json`:
+// {"members":[{"id","email","name","status","circle","mutual",...}],"stale":bool}.
+func MemberActive(roster, email, circle string) string {
+ var r struct{
+  Stale bool `json:"stale"`
+  Members []struct{
+   ID string `json:"id"`
+   Email string `json:"email"`
+   Name string `json:"name"`
+   Status string `json:"status"`
+   Circle string `json:"circle"`
+   Mutual bool `json:"mutual"`
+  } `json:"members"`
+ }
+ if json.Unmarshal([]byte(roster),&r)!=nil || r.Stale { return "" }
+ for _,m:=range r.Members{
+  if m.Status=="active" && m.Circle==circle && strings.EqualFold(m.Email,email) {return "yes"}
+ }
+ return ""
+}
+
 // PRHead selects a deliverable PR from the approved fork to the agreed base.
 func PRHead(list, owner, base string) string {
  var prs []struct {
@@ -730,7 +759,7 @@ load_job() {
 }
 save_job() {
     mkdir -p "$jobs" || fail "Cannot write $jobs." 1
-    { for k in sprint app team circle summary venue title project self bid bidder bidderid email; do printf '%s=%q\n' "job_$k" "$(eval "printf '%s' \"\${job_$k:-}\"")"; done; } > "$jobs/$job_sprint.env" ||
+    { for k in sprint app team circle summary venue title project self bid bidder bidderid email onboard_repo onboard_github onboard_account onboard_checks onboard_seq; do printf '%s=%q\n' "job_$k" "$(eval "printf '%s' \"\${job_$k:-}\"")"; done; } > "$jobs/$job_sprint.env" ||
         fail "Cannot write $jobs/$job_sprint.env." 1
 }
 
@@ -801,6 +830,48 @@ if [ "$role" = job ] && [ "$verb" != list ]; then
     case "$sprint" in ""|*[!0-9]*) fail "Give a numeric sprint ID. $usage" 2 ;; esac
 fi
 
+# A second round with the same contractor reuses the recorded terms. A
+# missing --repository, --github, --account or --checks comes from the
+# most recent job with the same contractor and is printed; --deadline
+# and --consent are always given fresh. GitHub IDs are never reused:
+# onboarding pins them again from GitHub below.
+reuse_onboarding() {
+    [ -n "$repository" ] && [ -n "$github" ] && [ -n "$account" ] && [ -n "$checks" ] && return 0
+    [ -n "$job_email" ] || return 0
+    want=$job_email
+    # Newest onboarding first by its recorded order number, over the
+    # quoted glob: no `ls` listing is split, so a jobs folder with a
+    # space still reuses its terms. The job-file mtime is not the order:
+    # an unrelated save rewrites the file and would pass old terms off
+    # as newest. Jobs onboarded before the number existed count as 0.
+    latest= best_seq=0 tied=
+    for f in "$jobs"/*.env; do
+        [ -f "$f" ] || continue
+        [ "$f" = "$jobs/$sprint.env" ] && continue
+        ( . "$f" 2>/dev/null; [ "${job_email:-}" = "$want" ] || exit 1; [ -n "${job_onboard_repo:-}${job_onboard_github:-}${job_onboard_account:-}${job_onboard_checks:-}" ] || exit 1 ) || continue
+        s=$( ( . "$f" 2>/dev/null; printf '%s' "${job_onboard_seq:-0}" ) )
+        case "$s" in ""|*[!0-9]*) s=0 ;; esac
+        if [ -z "$latest" ] || [ "$s" -gt "$best_seq" ]; then latest=$f; best_seq=$s; tied=; elif [ "$s" -eq "$best_seq" ]; then tied=1; fi
+    done
+    [ -n "$latest" ] || return 0
+    if [ -n "$tied" ]; then
+        printf 'paid-work: two jobs share the newest onboarding record; give --repository, --github, --account and --checks explicitly.\n' >&2
+        return 0
+    fi
+    f=$latest
+    terms=$( ( . "$f" 2>/dev/null; printf '%s\n%s\n%s\n%s\n' "${job_onboard_repo:-}" "${job_onboard_github:-}" "${job_onboard_account:-}" "${job_onboard_checks:-}" ) )
+    o_sprint=${f##*/}; o_sprint=${o_sprint%.env}
+    o_repo= o_github= o_account= o_checks=
+    { IFS= read -r o_repo; IFS= read -r o_github; IFS= read -r o_account; IFS= read -r o_checks; } <<EOF
+$terms
+EOF
+    reused=
+    if [ -z "$repository" ] && [ -n "$o_repo" ]; then repository=$o_repo; reused="$reused --repository $o_repo"; fi
+    if [ -z "$github" ] && [ -n "$o_github" ]; then github=$o_github; reused="$reused --github $o_github"; fi
+    if [ -z "$account" ] && [ -n "$o_account" ]; then account=$o_account; reused="$reused --account $o_account"; fi
+    if [ -z "$checks" ] && [ -n "$o_checks" ]; then checks=$o_checks; reused="$reused --checks $o_checks"; fi
+    [ -z "$reused" ] || printf 'paid-work: reusing terms from sprint %s:%s\n' "$o_sprint" "$reused" >&2
+}
 # Owner reads both live profiles and the current circle, including on retries.
 members_ready() {
     owner_doc=$("$door" profile show --json) || fail "Sign in to dhnt.io and retry job onboard." 1
@@ -1096,18 +1167,25 @@ case "$role $verb" in
     job_bid=$bid job_bidder=$bidder job_bidderid=$bidderid job_email=${email:-$job_email}
     [ -n "$dry" ] || save_job
     if [ "$job_venue" = directory ]; then
-        run member invite "$email" --circle "$job_circle" || fail "The invitation to $job_circle was not sent (see above)." 1
+        roster=$("$door" member ls --circle "$job_circle" --json 2>/dev/null) || roster=
+        already := go.MemberActive(roster, email, job_circle)
+        if [ "$already" = yes ]; then
+            printf 'paid-work: %s is already an active member of %s; no new invitation sent.\n' "$email" "$job_circle" >&2
+        else
+            run member invite "$email" --circle "$job_circle" || fail "The invitation to $job_circle was not sent (see above)." 1
+        fi
     fi
     ;;
 "job onboard")
     need SPRINT "$sprint"; load_job "$sprint"
-    need --deadline "$deadline"; need --checks "$checks"; need --account "$account"
     need "job award" "$job_bidder"
     if [ "$job_venue" = freelancer ]; then
         need --email "$email"
         [ -z "$job_email" ] || [ "$job_email" = "$email" ] || fail "Use the same confirmed member for this award." 2
         job_email=$email
     fi
+    reuse_onboarding
+    need --deadline "$deadline"; need --checks "$checks"; need --account "$account"
     members_ready
     set -- sprint budget onboard "$sprint" --by "$job_bidder" --customer "$customer" --account "$worker" --app "$job_app" --circle "$job_circle" --deadline "$deadline" --checks "$checks"
     if [ -n "$repository$github" ]; then
@@ -1133,7 +1211,20 @@ case "$role $verb" in
         set -- "$@" --repository "$repository" --github "$github" --repository-id "$repo_id" --github-id "$contractor_id"
     fi
     run "$@" || fail "Check the winning bid and agreed terms with bashy sprint budget show $sprint." 1
-    [ -n "$dry" ] || save_job
+    job_onboard_repo=$repository job_onboard_github=$github job_onboard_account=$account job_onboard_checks=$checks
+    if [ -z "$dry" ]; then
+        # This onboarding outranks every recorded one, so later unrelated
+        # saves of any job file cannot move it out of first place.
+        max_seq=0
+        for f in "$jobs"/*.env; do
+            [ -f "$f" ] || continue
+            s=$( ( . "$f" 2>/dev/null; printf '%s' "${job_onboard_seq:-}" ) )
+            case "$s" in ""|*[!0-9]*) continue ;; esac
+            if [ "$s" -gt "$max_seq" ]; then max_seq=$s; fi
+        done
+        job_onboard_seq=$((max_seq + 1))
+        save_job
+    fi
     run shape scope set shape --app "$job_app" --circle "$job_circle" || fail "Check the app and retry job onboard." 1
     ;;
 "job abandon")

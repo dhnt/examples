@@ -56,13 +56,15 @@ On each side, register the commands from a checkout of this repository:
        bashy profile card set --group TEAM "name=TEAM NAME"
        bashy app new APP
 
-4. Create the job, post it and send the team page address to the contractor.
+4. Create the job, post it and send the team page address to the contractor. The owner's assistant proposes `--min` and `--max` from the sprint's stories and says in one line why those numbers fit the work. The owner confirms the numbers before `job create`. Put the [contractor page](CONTRACTOR.md) link in the summary so applicants find it on the team page.
 
        bashy paid-work job create SPRINT --min 5 --max 10 --app APP --team TEAM --circle CIRCLE --summary "TEXT"
        bashy paid-work job post SPRINT --venue directory
        bashy profile show --group TEAM --url
 
 ## Contractor: apply
+
+Start with the [contractor page](CONTRACTOR.md): what you need, how you apply, deliver and get paid.
 
     bashy paid-work work apply OWNER_ID/TEAM -m "MESSAGE"
 
@@ -71,7 +73,7 @@ On each side, register the commands from a checkout of this repository:
     bashy paid-work job screen SPRINT
     bashy paid-work job award SPRINT --bidder BIDDER --email EMAIL --amount 6
 
-`EMAIL` is the contractor's dhnt.io address. The award sends the invitation. The same award can be repeated, for example when the mail failed.
+`EMAIL` is the contractor's dhnt.io address. The award sends the invitation. The same award can be repeated, for example when the mail failed. No new invitation is sent when they are already an active member of the circle.
 
 ## Contractor: accept
 
@@ -83,7 +85,7 @@ On each side, register the commands from a checkout of this repository:
     bashy profile show EMAIL --json
     bashy paid-work job onboard SPRINT --account PROFILE_ID --deadline DEADLINE_UTC --repository OWNER/REPO --github LOGIN --checks test@15368 --consent
 
-`--consent` states that the contractor agreed to these terms. They record the numeric GitHub IDs of the repository and of the contractor. No repository access is granted.
+`--consent` states that the contractor agreed to these terms. They record the numeric GitHub IDs of the repository and of the contractor. No repository access is granted. A second round with the same contractor may leave out `--repository`, `--github`, `--account` and `--checks`: they are reused from the last job with them and printed, while `--deadline` and `--consent` are still required.
 
 Use a future UTC timestamp in RFC 3339 format for `DEADLINE_UTC`.
 

@@ -152,9 +152,12 @@ func (r *rig) checkCalls(want ...string) {
 		r.t.Fatal(err)
 	}
 	got := strings.Split(strings.TrimSuffix(string(log), "\n"), "\n")
-	// Capability discovery is asserted separately by the early-stop test;
-	// these checks compare the business commands composed after that probe.
-	got = slices.DeleteFunc(got, func(call string) bool { return call == "sprint\tbudget\tcapabilities\t--json" })
+	// Capability and circle-membership discovery are asserted separately
+	// by the early-stop and second-round tests; these checks compare the
+	// business commands composed after those probes.
+	got = slices.DeleteFunc(got, func(call string) bool {
+		return call == "sprint\tbudget\tcapabilities\t--json" || strings.HasPrefix(call, "member\tls\t")
+	})
 	if !slices.Equal(got, want) {
 		r.t.Fatalf("door calls:\n got %q\nwant %q", got, want)
 	}
