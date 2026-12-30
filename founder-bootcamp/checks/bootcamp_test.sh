@@ -43,9 +43,20 @@ bc deadline done 'Old filing' >/dev/null
 bc deadlines | grep -q 'Old filing' && fail 'closed deadline still listed'
 ok 'deadlines: overdue, today, 30-day window, close'
 
-# Deadlines mirror into bashy todo inside a records repository.
+# Deadlines mirror into bashy todo inside a records repository. `bashy todo
+# add` refuses to attribute a todo to nobody and will not take an identity
+# from an environment variable alone (bashy's agentos identity contract); run
+# under a detached, unattributed agent session (no live room card for this
+# process's ancestry), it refuses with "unattributed agent session". A made-up
+# room card fixes that without touching the owner's real board: it names this
+# script's own PID (a genuine ancestor of the `bc` call below) as a live
+# member, in its own temporary room store under $work, torn down with it.
 repo=$work/repo; mkdir -p "$repo"; git -C "$repo" init -q
-BOOTCAMP_DIR=$repo/founder BOOTCAMP_TODO=1 bc deadline add 2026-12-15 'Redeem credit code' --track funding | grep -q 'bashy todo' || fail 'mirror message'
+roomdir=$work/room; mkdir -p "$roomdir/members"
+cat > "$roomdir/members/fixture.json" <<CARD
+{"member":"fixture-owner","id":"fixture-session","pid":$$,"harness_pid":$$,"tool":"claude","binding":"claude:test","joined":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+CARD
+BASHY_ROOM_DIR=$roomdir BOOTCAMP_DIR=$repo/founder BOOTCAMP_TODO=1 bc deadline add 2026-12-15 'Redeem credit code' --track funding | grep -q 'bashy todo' || fail 'mirror message'
 grep -rqs 'Redeem credit code' "$repo/docs/todo" || fail 'todo item written in the records repo'
 grep -rqs 'founder-bootcamp' "$repo/docs/todo" || fail 'todo label'
 ok 'deadlines mirrored into bashy todo'

@@ -19,7 +19,9 @@ guide=$("$runner" --bashsharp "$here/bootcamp.bsh" --skill)
   --set args.flags.5.name=guide --set args.flags.5.type=bool \
   --set args.flags.6.name=json --set args.flags.6.type=bool \
   --set args.flags.7.name=skill --set args.flags.7.type=bool \
-  --set args.flags.8.name=help --set args.flags.8.type=bool
+  --set args.flags.8.name=help --set args.flags.8.type=bool \
+  --set args.flags.9.name=all --set args.flags.9.type=bool \
+  --set args.flags.10.name=bucket --set args.flags.10.type=string
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
 printf '%s\n' "$guide" > "$tmp/SKILL.md"

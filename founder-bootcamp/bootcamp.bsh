@@ -6,7 +6,7 @@
 name: founder-bootcamp
 description: Walk a solo founder through forming the company, filing provisional patents and applying for funding, with progress, deadlines and the "you log in, the agent fills, you submit" browser takeover. Use when a founder asks what to do next, wants to file or apply for something, or needs a deadline checked.
 metadata:
-  requires: "has=bashy"
+  requires: "has=bashy has=jq"
   step-porota: 'bashy founder-bootcamp status'
 ---
 # Founder bootcamp
@@ -49,6 +49,28 @@ This is the prose face of `bootcamp.bsh`, the same body as the registered
   records repository when `BOOTCAMP_DIR` is inside one; `BOOTCAMP_TODO=0` turns
   that off.
 - `founder-bootcamp page [FILE]` writes a one-page HTML progress report.
+- `founder-bootcamp profile` asks ten fixed questions (region, stage, solo
+  founder, equity-OK and six more) and saves them to
+  `$BOOTCAMP_DIR/profile.json`, mode 600; these answers never leave this
+  computer. `profile show [--json]` prints what was saved.
+- `founder-bootcamp programs [--json | --all | --bucket NAME]` matches the
+  profile against the pinned zero-equity program list (`data/programs.json`,
+  MIT-licensed, read once at a fixed commit, checksum-verified into a local
+  cache) and our own `data/checked.json` facts. Plain `programs` prints at
+  most 12 rows — the best 4 `safe`, 4 `fair`, 4 `long shot`, checked-at-the-
+  source programs first — then one line counting the rest; `does not fit`
+  is only ever counted, never printed as a row. A safe-looking program
+  nobody has read at its own page is labeled `likely easy, not checked`
+  instead of `safe`. At most 2 of the 12 are a self-serve credit or
+  discount, unless nothing else fits. `programs --all` prints every fitting
+  row; `programs --bucket NAME` (`safe`, `fair`, `'long shot'`, or
+  `'does not fit'`) prints one bucket in full; `--json` prints every row,
+  each with its equity (always shown, even 0%), an effort estimate, its
+  deadline, whether it was read at its own page within the last 30 days,
+  and `shown` marking the plain view's selection. See CONTRACT.md for the
+  exact rules; no chance is ever shown as a percent unless the program's own
+  page publishes one. `programs refresh` is the only command here that
+  reaches the network, and only runs when asked.
 
 How an agent files for the founder: run `takeover`; if the hub is up, ask
 the founder to log in to the site in their own browser; fill every field
@@ -74,6 +96,13 @@ tracks_file=${BOOTCAMP_TRACKS:-$here/tracks.txt}
 dir=${BOOTCAMP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bashy/founder-bootcamp}
 progress=$dir/progress.tsv
 deadlines=$dir/deadlines.tsv
+profile_file=$dir/profile.json
+checked_file=${BOOTCAMP_CHECKED:-$here/data/checked.json}
+list_pin=${BOOTCAMP_LIST_PIN:-$here/data/programs.json}
+list_meta=${BOOTCAMP_LIST_META:-$here/data/programs.meta.json}
+cache_dir=$dir/cache
+cache_file=$cache_dir/programs.json
+cache_meta=$cache_dir/programs.meta.json
 # The command registry passes flags first as --name=value (booleans as
 # --name=true). Put positionals first and flags after, in their usual form.
 _pos=() _flg=()
@@ -81,7 +110,7 @@ while (( $# )); do
   case $1 in
     --*=true) _flg+=("${1%=true}") ;;
     --*=*) _flg+=("${1%%=*}" "${1#*=}") ;;
-    --*) _flg+=("$1"); if [[ $# -gt 1 && $2 != --* && $1 =~ ^--(note|date|track|deck|voice)$ ]]; then _flg+=("$2"); shift; fi ;;
+    --*) _flg+=("$1"); if [[ $# -gt 1 && $2 != --* && $1 =~ ^--(note|date|track|deck|voice|bucket)$ ]]; then _flg+=("$2"); shift; fi ;;
     *) _pos+=("$1") ;;
   esac
   shift
@@ -200,6 +229,463 @@ list_deadlines() {
     [[ $track == - ]] && track=""
     printf '%s  %-18s %s%s\n' "$d" "$tag" "$title" "${track:+ ($track)}"
   done
+}
+
+need_jq() { command -v jq >/dev/null 2>&1 || die "jq is required for profile/programs (install jq)"; }
+
+# jesc JSON-escapes a plain string for use inside a hand-built JSON string
+# literal (the same printf-building style as status --json above).
+jesc() { local x=$1; x=${x//\\/\\\\}; x=${x//\"/\\\"}; printf '%s' "$x"; }
+
+# ---- profile: ten fixed questions, kept only on this computer ----------
+
+# ask PROMPT DEFAULT prints the prompt to stderr (never to the stdout that
+# the caller captures) and returns the typed answer, or DEFAULT if blank.
+ask() {
+  local prompt=$1 default=$2 ans
+  printf '%s [%s]: ' "$prompt" "$default" >&2
+  IFS= read -r ans || ans=""
+  printf '%s' "${ans:-$default}"
+}
+
+profile_cmd() {
+  need_jq; init
+  local existing="{}"
+  [[ -s $profile_file ]] && existing=$(cat "$profile_file")
+  local cur; cur() { jq -r --arg k "$1" '.[$k] // empty' <<<"$existing"; }
+  local v_company v_pitch v_region v_state v_stage v_solo v_inc v_raised v_equity v_effort
+  v_company=$(ask "Company name" "$(d=$(cur company); echo "${d:-$company}")")
+  v_pitch=$(ask "One sentence: what are you building, for whom" "$(cur pitch)")
+  v_region=$(ask "Country or region you operate from (e.g. United States)" "$(d=$(cur region); echo "${d:-United States}")")
+  v_state=$(ask "US state, if any (blank if none)" "$(cur state)")
+  v_stage=$(ask "Product stage: idea, mvp, or revenue" "$(d=$(cur stage); echo "${d:-mvp}")")
+  v_solo=$(ask "Solo founder? yes/no" "$(d=$(cur solo_founder); echo "${d:-yes}")")
+  v_inc=$(ask "Incorporated yet? yes/no" "$(d=$(cur incorporated); echo "${d:-no}")")
+  v_raised=$(ask "Total funding raised so far, in USD (0 if none)" "$(d=$(cur raised_usd); echo "${d:-0}")")
+  v_equity=$(ask "Willing to give equity to an accelerator or fund? yes/no" "$(d=$(cur equity_ok); echo "${d:-no}")")
+  v_effort=$(ask "Hours you can spend per application this month: low, medium, or high" "$(d=$(cur hours_per_application); echo "${d:-medium}")")
+  jq -n --arg company "$v_company" --arg pitch "$v_pitch" --arg region "$v_region" \
+        --arg state "$v_state" --arg stage "$v_stage" --arg solo "$v_solo" \
+        --arg inc "$v_inc" --arg raised "$v_raised" --arg equity "$v_equity" \
+        --arg effort "$v_effort" --arg saved_at "$today" \
+    '{company:$company, pitch:$pitch, region:$region, state:$state, stage:$stage,
+      solo_founder:$solo, incorporated:$inc, raised_usd:$raised, equity_ok:$equity,
+      hours_per_application:$effort, saved_at:$saved_at}' > "$profile_file.tmp"
+  chmod 600 "$profile_file.tmp"
+  mv "$profile_file.tmp" "$profile_file"
+  chmod 600 "$profile_file"
+  echo "saved $profile_file (mode 600) — these ten answers stay on this computer"
+}
+
+profile_show() {
+  [[ -f $profile_file ]] || die "no profile yet; run: founder-bootcamp profile"
+  if [[ ${1:-} == --json ]]; then cat "$profile_file"
+  else jq -r 'to_entries[] | "\(.key): \(.value)"' "$profile_file"; fi
+}
+
+# ---- programs: match the pinned list + our checked facts to the profile --
+
+# programs_cache_ensure seeds $cache_file from the pinned, checksummed
+# data/programs.json with no network; only `programs refresh` touches the
+# network, and only when the founder asks for it.
+programs_cache_ensure() {
+  need_jq
+  [[ -f $cache_file ]] && return 0
+  [[ -f $list_pin && -f $list_meta ]] || die "no pinned program list at $list_pin"
+  local want got
+  want=$(jq -r '.sha256 // empty' "$list_meta")
+  got=$(sha256sum "$list_pin" | cut -d' ' -f1)
+  [[ -n $want && $want == "$got" ]] || die "pinned program list checksum mismatch: expected $want, got $got"
+  mkdir -p "$cache_dir"
+  cp "$list_pin" "$cache_file"
+  cp "$list_meta" "$cache_meta"
+}
+
+programs_credit() {
+  [[ -f $cache_meta ]] || return 0
+  jq -r '"programs: \(.program_count) from \(.source_repo) (\(.license) licence), pinned \(.pinned_commit), read \(.read_at) — \(.credit)"' "$cache_meta"
+}
+
+programs_refresh() {
+  need_jq; mkdir -p "$cache_dir"
+  local url="https://raw.githubusercontent.com/geekguyadarsh/awesome-zero-equity-startup-grants/main/data/programs.json"
+  local tmp; tmp=$(mktemp)
+  curl -fsSL -A "generic-client/1.0" "$url" -o "$tmp" || { rm -f "$tmp"; die "could not fetch $url"; }
+  jq -e 'type == "array" and length > 0' "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "fetched file is not a non-empty JSON array; refused"; }
+  local sha count; sha=$(sha256sum "$tmp" | cut -d' ' -f1); count=$(jq 'length' "$tmp")
+  mv "$tmp" "$cache_file"
+  jq -n --arg repo "https://github.com/geekguyadarsh/awesome-zero-equity-startup-grants" \
+        --arg path "data/programs.json" --arg sha "$sha" --argjson count "$count" --arg today "$today" \
+    '{source_repo:$repo, source_path:$path, license:"MIT",
+      credit:"Program list from geekguyadarsh/awesome-zero-equity-startup-grants (MIT licence).",
+      pinned_commit:"main (refreshed, not pinned)", sha256:$sha, program_count:$count, read_at:$today}' \
+    > "$cache_meta"
+  echo "refreshed $cache_file ($count programs) from $url"
+  programs_credit
+}
+
+# row_sep is a non-whitespace delimiter (ASCII unit separator). Tab, space
+# and newline are IFS whitespace and collapse consecutive empty fields on
+# `read` even when IFS is set to only one of them (see the deadline() note
+# above); a field such as deadlineDate is often empty with real fields
+# after it, so the row delimiter here must not be one of those three.
+row_sep=$'\x1f'
+
+# list_tsv prints one row per pinned-list program, fields joined by
+# $row_sep. Every string field is control-character-cleaned; a non-object
+# entry is skipped. Text here is only ever displayed or compared — never
+# run, never used to build a file path.
+list_tsv() {
+  jq -r --arg sep "$row_sep" '
+    def clean: if type=="string" then gsub("[\t\n\r\u001f]"; " ")
+                elif type=="number" then tostring else "" end;
+    (. // [])[] | select(type=="object") |
+    [ (.name // "" | clean), (.provider // "" | clean), (.category // "" | clean),
+      (.equity // "" | clean), (.maxValue // "" | clean), (.deadlineType // "" | clean),
+      (.deadlineDate // "" | clean), (.deadlineText // "" | clean), (.status // "" | clean),
+      (.url // "" | clean),
+      ((.regions // []) | map(clean) | join("|")),
+      ((.stages // []) | map(clean) | join("|")),
+      (.maxValueUsd // 0 | clean) ] | join($sep)
+  ' "$cache_file"
+}
+
+# url_key normalizes a URL to "host|path" (scheme, query, fragment and a
+# trailing slash dropped; host case-folded, path not) so `data/checked.json`
+# can join a pinned-list program by its own page even when the two spell the
+# program's name differently (SOLVEI-3 #6). Empty or unparseable input keys
+# to the empty string, which never matches (two unrelated blank pages must
+# not merge).
+url_key() {
+  local u=${1#*://}
+  [[ $u == "$1" ]] && { printf ''; return; } # no scheme: not a URL, no match
+  u=${u%%[?#]*}
+  local host=${u%%/*} path=${u#"$host"}
+  [[ -z $host ]] && { printf ''; return; }
+  path=${path%/}
+  printf '%s|%s' "${host,,}" "$path"
+}
+
+# checked_tsv prints one row per data/checked.json record (our own
+# researched facts), fields joined by $row_sep; missing file means no
+# rows, not an error. `move_to` (CONTRACT.md assertion 21) is a curated,
+# structured place name — never free text read from a program's own page —
+# naming where the founder would have to be to take part.
+checked_tsv() {
+  [[ -f $checked_file ]] || return 0
+  jq -r --arg sep "$row_sep" '
+    def clean: if type=="string" then gsub("[\t\n\r\u001f]"; " ")
+                elif type=="number" then tostring else "" end;
+    (. // [])[] | select(type=="object") |
+    [ ((.name // "" | clean) | ascii_downcase), (.money // "" | clean), (.equity // "" | clean),
+      (.date // "" | clean), (.page // "" | clean), (.date_read // "" | clean),
+      (.found // "" | clean), (.name // "" | clean), (.move_to // "" | clean) ] | join($sep)
+  ' "$checked_file"
+}
+
+region_norm() {
+  local u; u=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  case $u in
+    US|USA|U.S.|U.S.A.) printf 'United States' ;;
+    UK|U.K.) printf 'United Kingdom' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+region_fits() { # $1=program regions joined by | ; $2=founder region
+  local regions=$1 want; want=$(region_norm "$2")
+  [[ $regions == *"Global"* ]] && return 0
+  local r; local IFS='|'
+  for r in $regions; do [[ ${r,,} == "${want,,}" ]] && return 0; done
+  return 1
+}
+
+stage_tag() {
+  case $1 in
+    idea) echo "Idea / Pre-incorporation" ;;
+    mvp) echo "MVP / Pre-revenue" ;;
+    revenue) echo "Early Revenue" ;;
+    *) echo "" ;;
+  esac
+}
+
+stage_fits() { # $1=program stages joined by | ; $2=founder stage tag ; $3=solo yes/no
+  local stages=$1 tag=$2 solo=$3 s; local IFS='|'
+  for s in $stages; do
+    [[ ${s,,} == "${tag,,}" ]] && return 0
+    [[ $solo == yes && ${s,,} == "solo founder friendly" ]] && return 0
+  done
+  return 1
+}
+
+takes_equity() { [[ $1 != 0%* ]]; } # true unless the equity text starts with "0%"
+
+# equity_word names the "does not fit"/"long shot" reason's equity clause:
+# the field's own word when it actually gives one, otherwise an admission
+# that fail-closed is a guess, not a read fact (EWAN-GUIDE.result.md #3).
+equity_word() { # $1=equity text
+  [[ -z $1 || ${1,,} == *'not found'* ]] && { printf 'equity unknown; treated as taking equity'; return; }
+  printf 'takes equity'
+}
+
+# state_matches: true when the founder's own `state` answer is a
+# case-insensitive substring of a `move_to` place name (e.g. "Missouri" in
+# "Kansas City, Missouri"); a blank founder state never matches (fail
+# closed: unknown is treated as needing the move).
+state_matches() { # $1=move_to place, $2=founder state
+  [[ -n ${2:-} ]] || return 1
+  [[ ${1,,} == *"${2,,}"* ]]
+}
+
+# derive_effort (CONTRACT.md assertion 6): equity-taking outranks category;
+# a self-serve credit/discount category is low; everything else is medium.
+# Computed once, independently of bucket, so a "does not fit" row still
+# carries an effort word (EWAN-GUIDE.result.md #2).
+derive_effort() { # $1=equity text, $2=category
+  takes_equity "$1" && { printf high; return; }
+  case $2 in
+    ai-credits|cloud-credits|saas-perks) printf low ;;
+    *) printf medium ;;
+  esac
+}
+
+# deadline_passed TYPE DATE: only a real YYYY-MM-DD DATE with TYPE != Rolling
+# can be "passed"; anything else (Rolling, missing, unparsable) is not.
+deadline_passed() {
+  local t=$1 d=$2
+  [[ $t == Rolling ]] && return 1
+  [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  (( $(days_until "$d") < 0 ))
+}
+
+freshness() { # $1 = date_read (YYYY-MM-DD or empty/other)
+  local d=$1
+  [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo unread; return; }
+  local since=$(( -( $(days_until "$d") ) ))
+  (( since <= 30 )) && echo read || echo stale
+}
+
+# effort_rank orders low/medium/high for the hours_per_application note
+# below; an unrecognized or blank word is treated as medium (SOLVEI-3 #5).
+effort_rank() { case $1 in low) echo 1 ;; high) echo 3 ;; *) echo 2 ;; esac; }
+
+# note_incorporated and note_hours give the `incorporated` and
+# hours_per_application profile answers an effect on a FITTING row (the
+# founder-bootcamp CONTRACT.md's SOLVEI-3 #5 answer to "say which answer
+# changes what" — neither field has a matching rule-5 structured field to
+# check, so this is asked, never guessed, and only shown on a fitting row:
+# a program the founder cannot apply to anyway does not need the note).
+note_incorporated() { # $1=f_incorporated
+  [[ ${1:-no} == yes ]] && return
+  printf 'ask whether a registered company is needed'
+}
+note_hours() { # $1=program effort word, $2=f_hours
+  (( $(effort_rank "$1") > $(effort_rank "${2:-medium}") )) || return
+  printf 'needs more time than you set (this takes %s effort; you set %s)' "$1" "${2:-medium}"
+}
+append_notes() { # $1=bucket, $2=effort, $3=f_incorporated, $4=f_hours; prints the reason suffix
+  [[ $1 == "does not fit" ]] && return
+  local note out=""
+  note=$(note_incorporated "$3"); [[ -n $note ]] && out+=" — $note"
+  note=$(note_hours "$2" "$4"); [[ -n $note ]] && out+=" — $note"
+  printf '%s' "$out"
+}
+
+# amount_usd keeps a published numeric value for the "larger amount" sort
+# tiebreak (SOLVEI-3 #2); anything not a plain non-negative integer (absent,
+# or a hostile non-numeric string) is 0, never guessed or evaluated.
+amount_usd() { [[ $1 =~ ^[0-9]+$ ]] && printf '%s' "$1" || printf '0'; }
+
+# programs_rows emits one JSON object per line (NDJSON): the full matching
+# engine. Every rule it uses is listed in CONTRACT.md assertions 5-10 and
+# 17-21. A `data/checked.json` record is joined to a pinned-list program by
+# exact name OR by its own page's URL (host+path, assertion 18) — never both
+# partially, never fuzzy.
+programs_rows() {
+  [[ -f $profile_file ]] || die "no profile yet; run: founder-bootcamp profile"
+  local f_region f_stage f_solo f_equity_ok f_incorporated f_hours f_state want_tag
+  f_region=$(jq -r '.region // "United States"' "$profile_file")
+  f_stage=$(jq -r '.stage // "mvp"' "$profile_file")
+  f_solo=$(jq -r '.solo_founder // "yes"' "$profile_file")
+  f_equity_ok=$(jq -r '.equity_ok // "no"' "$profile_file")
+  f_incorporated=$(jq -r '.incorporated // "no"' "$profile_file")
+  f_hours=$(jq -r '.hours_per_application // "medium"' "$profile_file")
+  f_state=$(jq -r '.state // ""' "$profile_file")
+  want_tag=$(stage_tag "$f_stage")
+
+  local -A c_money=() c_equity=() c_date=() c_page=() c_read=() c_found=() c_disp=() c_move=() c_byurl=()
+  local lcname money cequity cdate page date_read found dispname move_to urlkey
+  while IFS="$row_sep" read -r lcname money cequity cdate page date_read found dispname move_to; do
+    [[ -n $lcname ]] || continue
+    c_money[$lcname]=$money; c_equity[$lcname]=$cequity; c_date[$lcname]=$cdate
+    c_page[$lcname]=$page; c_read[$lcname]=$date_read; c_found[$lcname]=$found; c_disp[$lcname]=$dispname
+    c_move[$lcname]=$move_to
+    urlkey=$(url_key "$page")
+    [[ -n $urlkey ]] && c_byurl[$urlkey]=$lcname
+  done < <(checked_tsv)
+  local -A seen=()
+
+  local name provider category equity money2 dltype dldate dltext status url regions stages maxusd
+  while IFS="$row_sep" read -r name provider category equity money2 dltype dldate dltext status url regions stages maxusd; do
+    [[ -n $name ]] || continue
+    local lc=${name,,} bucket="" reason="" read_state=unread
+    local effort; effort=$(derive_effort "$equity" "$category")
+    local out_money=$money2 out_equity=$equity out_date=${dldate:-$dltext} out_page=$url out_found="" out_dateread="" out_move=""
+    local mk="" # matched checked.json key, by name or by url
+    [[ -n ${c_read[$lc]+x} ]] && mk=$lc
+    if [[ -z $mk ]]; then
+      urlkey=$(url_key "$url")
+      [[ -n $urlkey && -n ${c_byurl[$urlkey]+x} ]] && mk=${c_byurl[$urlkey]}
+    fi
+    if [[ -n $mk ]]; then
+      out_money=${c_money[$mk]:-$money2}; out_equity=${c_equity[$mk]:-$equity}
+      out_date=${c_date[$mk]:-${dldate:-$dltext}}; out_page=${c_page[$mk]:-$url}
+      out_found=${c_found[$mk]}; out_dateread=${c_read[$mk]}; read_state=$(freshness "${c_read[$mk]}")
+      out_move=${c_move[$mk]:-}
+      seen[$mk]=1
+    fi
+    if [[ $status != open ]]; then
+      bucket="does not fit"; reason="program is marked closed"
+    elif deadline_passed "$dltype" "$dldate"; then
+      bucket="does not fit"; reason="deadline passed ($dldate)"
+    elif ! region_fits "$regions" "$f_region"; then
+      bucket="does not fit"; reason="not open to $f_region"
+    elif ! stage_fits "$stages" "$want_tag" "$f_solo"; then
+      bucket="does not fit"; reason="not open to your stage ($f_stage)"
+    elif [[ -n $out_move ]] && ! state_matches "$out_move" "$f_state"; then
+      bucket="does not fit"; reason="needs a move to $out_move"
+    elif takes_equity "$equity" && [[ $f_equity_ok != yes ]]; then
+      bucket="does not fit"; reason="$(equity_word "$equity"); your profile says no equity"
+    elif takes_equity "$equity"; then
+      bucket="long shot"; reason="equity program; usually cohort-selected"
+    elif [[ $dltype == Cohort ]]; then
+      bucket="long shot"; reason="cohort/batch selection"
+    elif [[ $category == ai-credits || $category == cloud-credits || $category == saas-perks ]]; then
+      bucket="safe"; reason="self-serve credit or discount, not a competitive review"
+    else
+      bucket="fair"; reason="grant, fund or fellowship; rolling or fixed deadline, no cohort selection published"
+    fi
+    reason+=$(append_notes "$bucket" "$effort" "$f_incorporated" "$f_hours")
+    printf '{"bucket":"%s","name":"%s","provider":"%s","money":"%s","equity":"%s","effort":"%s","date":"%s","read":"%s","date_read":"%s","reason":"%s","page":"%s","found":"%s","category":"%s","amount":%s}\n' \
+      "$(jesc "$bucket")" "$(jesc "$name")" "$(jesc "$provider")" "$(jesc "$out_money")" \
+      "$(jesc "$out_equity")" "$(jesc "$effort")" "$(jesc "$out_date")" "$(jesc "$read_state")" \
+      "$(jesc "$out_dateread")" "$(jesc "$reason")" "$(jesc "$out_page")" "$(jesc "$out_found")" "$(jesc "$category")" \
+      "$(amount_usd "$maxusd")"
+  done < <(list_tsv)
+
+  local n
+  for n in "${!c_read[@]}"; do
+    [[ -n ${seen[$n]+x} ]] && continue
+    local dispname=${c_disp[$n]} cequity=${c_equity[$n]} money=${c_money[$n]} cdate=${c_date[$n]} \
+      page=${c_page[$n]} date_read=${c_read[$n]} found=${c_found[$n]} move_to=${c_move[$n]:-} \
+      bucket="" reason="" read_state
+    local effort; effort=$(derive_effort "$cequity" "checked")
+    read_state=$(freshness "$date_read")
+    if [[ $cdate =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && (( $(days_until "$cdate") < 0 )); then
+      bucket="does not fit"; reason="deadline passed ($cdate)"
+    elif [[ -n $move_to ]] && ! state_matches "$move_to" "$f_state"; then
+      bucket="does not fit"; reason="needs a move to $move_to"
+    elif takes_equity "$cequity" && [[ $f_equity_ok != yes ]]; then
+      bucket="does not fit"; reason="$(equity_word "$cequity"); your profile says no equity"
+    elif takes_equity "$cequity"; then
+      bucket="long shot"; reason="equity program; usually cohort-selected"
+    else
+      bucket="fair"; reason="checked at the source; no cohort selection published; no region/stage field to match"
+    fi
+    reason+=$(append_notes "$bucket" "$effort" "$f_incorporated" "$f_hours")
+    printf '{"bucket":"%s","name":"%s","provider":"%s","money":"%s","equity":"%s","effort":"%s","date":"%s","read":"%s","date_read":"%s","reason":"%s","page":"%s","found":"%s","category":"%s","amount":%s}\n' \
+      "$(jesc "$bucket")" "$(jesc "$dispname")" "" "$(jesc "$money")" "$(jesc "$cequity")" \
+      "$(jesc "$effort")" "$(jesc "$cdate")" "$(jesc "$read_state")" "$(jesc "$date_read")" "$(jesc "$reason")" \
+      "$(jesc "$page")" "$(jesc "$found")" "checked" 0
+  done
+}
+
+# programs_cmd prints at most 12 rows that fit — the best 4 safe, 4 fair, 4
+# long shot by the ordering in CONTRACT.md assertion 15 — then one summary
+# line with the counts of the rest (`does not fit` is only ever counted,
+# never printed as a row: assertion 14). At most 2 of those 12 are a
+# self-serve credit/discount category, unless safe has nothing else to show
+# (assertion 17). `--all` prints every fitting row, uncapped; `--bucket NAME`
+# prints one bucket in full, including `--bucket "does not fit"`. `--json`
+# keeps every row, each with `shown` marking the default view's selection.
+programs_jq_defs='
+  def is_credit: (.category=="ai-credits" or .category=="cloud-credits" or .category=="saas-perks");
+  def datekey: if ((.date // "") | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) then .date else "9999-99-99" end;
+  def sortkey: [ (if .read=="unread" then 1 else 0 end), datekey, (-(.amount // 0)), (.name|ascii_downcase) ];
+  def bucketed($b): map(select(.bucket==$b)) | sort_by(sortkey);
+  def box: if .bucket=="does not fit" then "NO FIT"
+           elif .bucket=="safe" and .read=="unread" then "LIKELY EASY, NOT CHECKED"
+           elif .bucket=="safe" then "SAFE" elif .bucket=="fair" then "FAIR"
+           else "LONG SHOT" end;
+  def readline: if .read=="unread" then "not checked — check the page first"
+                elif .read=="stale" then "read \(.date_read) (30+ days old)"
+                else "read \(.date_read)" end;
+  def foundline: "AI-answer rule: " + (if (.found // "") == "" then "not found" else .found end);
+  def line: "\(box)  \(.name) — \(.money) · equity \(.equity) · effort \(.effort) · deadline \(.date) · \(readline)\n    \(.page)\n    \(foundline)\n    \(.reason)";
+'
+programs_jq_core="$programs_jq_defs"'
+  (to_entries | map(.value + {_i: .key})) as $all
+  | ($all | bucketed("safe"))         as $safe
+  | ($all | bucketed("fair"))         as $fair
+  | ($all | bucketed("long shot"))    as $long
+  | ($all | bucketed("does not fit")) as $notfit
+  | ($fair[0:4]) as $fairsel
+  | ($long[0:4]) as $longsel
+  | ([(4-($fairsel|length)), (4-($longsel|length))] | add) as $slack
+  | ([4, (2+$slack)] | min) as $safecap
+  | ($safe[0:$safecap]) as $safesel
+  | ($safesel + $fairsel + $longsel) as $shown
+  | ($shown | map(._i)) as $shownidx
+'
+
+programs_cmd() {
+  need_jq; init; programs_cache_ensure
+  local as_json=0 mode=top bucket=""
+  while [[ $# -gt 0 ]]; do
+    case $1 in
+      --json) as_json=1 ;;
+      --all) mode=all ;;
+      --bucket) shift; bucket=${1:-}; mode=bucket ;;
+      *) die "usage: programs [--json] [--all] [--bucket NAME]" ;;
+    esac
+    shift
+  done
+  [[ $mode == bucket && -z $bucket ]] && die "usage: programs --bucket NAME"
+
+  local rows; rows=$(programs_rows)
+  if (( as_json )); then
+    printf '%s\n' "$rows" | jq -s --arg today "$today" "$programs_jq_core"'
+      | {generated: $today,
+         programs: ($all | map(. as $row | ($row + {shown: ($shownidx | any(. == $row._i))}) | del(._i)))}
+    '
+    return
+  fi
+
+  programs_credit
+  case $mode in
+    bucket)
+      printf '%s\n' "$rows" | jq -s -r --arg b "$bucket" "$programs_jq_defs"'bucketed($b)[] | line'
+      ;;
+    all)
+      printf '%s\n' "$rows" | jq -s -r "$programs_jq_defs"'
+        (bucketed("safe") + bucketed("fair") + bucketed("long shot") + bucketed("does not fit"))[] | line
+      '
+      ;;
+    top)
+      printf '%s\n' "$rows" | jq -s -r "$programs_jq_core"'
+        | ($shown[] | line),
+          ( ($safe|length) as $st | ($safesel|length) as $ss
+          | ($fair|length) as $ft | ($fairsel|length) as $fs
+          | ($long|length) as $lt | ($longsel|length) as $ls
+          | ($notfit|length) as $nt
+          | (($st-$ss)+($ft-$fs)+($lt-$ls)) as $rest
+          | if ($rest > 0 or $nt > 0) then
+              "\n\($rest) more that fit (\($st-$ss) safe, \($ft-$fs) fair, \($lt-$ls) long shot not shown; \($nt) does not fit) — see them with `programs --all` or `programs --bucket NAME`."
+            else empty end
+          )
+      '
+      ;;
+  esac
 }
 
 status() {
@@ -462,7 +948,7 @@ page() {
   [[ $out == /dev/stdout ]] || echo "wrote $out"
 }
 
-usage='founder-bootcamp status [--json] | next [TRACK] | show TRACK [--guide] | go TRACK STEP | done|skip|reopen TRACK STEP [--note TEXT] [--date D] | deadline add DATE TITLE [--track T] | deadline done TEXT | deadlines | takeover | go TRACK STEP | check-site URL [TEXT...] | preflight FILE.pdf | guide TRACK | deck init|build DIR | demo init|build DIR | page [FILE] | test | --skill'
+usage='founder-bootcamp status [--json] | next [TRACK] | show TRACK [--guide] | go TRACK STEP | done|skip|reopen TRACK STEP [--note TEXT] [--date D] | deadline add DATE TITLE [--track T] | deadline done TEXT | deadlines | takeover | go TRACK STEP | check-site URL [TEXT...] | preflight FILE.pdf | guide TRACK | deck init|build DIR | demo init|build DIR | page [FILE] | profile [show [--json]] | programs [--json] [refresh] | test | --skill'
 
 case ${1:-status} in
 --skill)
@@ -489,6 +975,8 @@ demo) case ${2:-} in init) shift 2; demo_init "$@" ;; build) shift 2; demo_build
 preflight) shift; preflight "$@" ;;
 guide) shift; runbook "$@" ;;
 page) init; page "${2:-}" ;;
-test) exec bash "$here/checks/bootcamp_test.sh" ;;
+profile) case ${2:-} in show) profile_show "${3:-}" ;; '') profile_cmd ;; *) die "usage: profile [show [--json]]" ;; esac ;;
+programs) case ${2:-} in refresh) programs_refresh ;; *) shift; programs_cmd "$@" ;; esac ;;
+test) for t in "$here"/checks/*_test.sh; do bash "$t" || exit 1; done ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac

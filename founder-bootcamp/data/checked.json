@@ -1,0 +1,185 @@
+[
+  {
+    "name": "NSF America's Seed Fund",
+    "money": "Up to $2,000,000 USD in seed funding for early-stage R&D",
+    "equity": "0% (takes zero equity; company retains full control over team, work direction, and intellectual property)",
+    "date": "Project Pitch accepted anytime (decision in 1-2 months; limit 1 under review at a time, 2 per 12-month period, 3 total per project). Invited Full Proposal deadlines (5:00 p.m. submitter's time): July 27, 2026; November 4, 2026; March 4, 2027 (first Thursday in March annually thereafter); invited proposals may also be submitted anytime",
+    "page": "https://seedfund.nsf.gov/",
+    "date_read": "2026-12-30",
+    "found": "Proposers are encouraged to indicate in the project description the extent to which, if any, generative AI technology was used and how it was used to develop their proposal, and remain responsible for accuracy, authenticity, and avoiding fabrication, falsification, or plagiarism (NSF reviewers are prohibited from uploading proposal content to non-approved generative AI tools)"
+  },
+  {
+    "name": "O'Shaughnessy",
+    "money": "$10,000 to $100,000 USD over one year, sized to project scope and usually paid in 12 monthly installments",
+    "equity": "0% (equity-free; recipient keeps 100% ownership of all work before, during, and after the program)",
+    "date": "2027 cycle: applications open January 1, 2027; applications close February 15, 2027; shortlisted applicants contacted for calls by March 1, 2027; results announced by March 31, 2027 (applications reviewed as they arrive)",
+    "page": "https://www.osvfellowship.com/",
+    "date_read": "2026-12-30",
+    "found": "Permitted to sharpen answers the applicant wrote themselves ('We rarely penalize that'); generic, copy-pasted AI answers and AI used on questions meant to be answered without it are penalized"
+  },
+  {
+    "name": "Microsoft Imagine Cup",
+    "money": "Imagine Cup Champion: $250,000 USD cash + $1,000,000 USD in Startup Credits; Second Place: $50,000 USD cash + $350,000 USD in Startup Credits; Third Place: $25,000 USD cash + $350,000 USD in Startup Credits; Top Student Startup: $25,000 USD cash + $250,000 USD in Startup Credits",
+    "equity": "0% (Official Rules Section 18: Microsoft claims no ownership rights and takes no equity in submitted businesses; intellectual property remains with respective owners)",
+    "date": "Applications open November 2, 2026 and close February 28, 2027 at 11:59 p.m. CST; Expert review March 1-12, 2027; Category live interviews March 16-31, 2027; Final judging April 1-30, 2027; Finalist announcements and World Championship May-June 2027",
+    "page": "https://imaginecup.microsoft.com/en-us/support/faq",
+    "date_read": "2026-12-30",
+    "found": "not found (Official Rules prohibit automated submissions, bots, or using any automated system to participate, and disclose that Microsoft may use automated assistance alongside human review during judging, but state no rule on using AI to draft written answers)"
+  },
+  {
+    "name": "Arch Grants",
+    "money": "$75,000 USD equity-free grant (disbursed in 5 installments), plus $25,000 USD relocation grant for companies moving from outside Missouri and >150 miles from the St. Louis Metro Area ($100,000 USD total), plus eligibility for up to $100,000 USD in follow-on matching Growth Grants",
+    "equity": "0% (nonprofit 501(c)(3); takes no equity stake and charges no application or award fees)",
+    "date": "Annual 6-week application window; 2026 competition closed (window was February 18 - March 31, 2026; preliminary judging May; Finalist Pitch Day August 5, 2026; awardees notified end of August; cohort began early October 2026). 2027 reminder form open; exact 2027 dates not found",
+    "page": "https://archgrants.org/programs/startup-competition/",
+    "date_read": "2026-12-30",
+    "found": "not found",
+    "move_to": "St. Louis, Missouri"
+  },
+  {
+    "name": "Google for Startups US",
+    "money": "Accelerator: United States — no cash grant stated; provides mentorship, Early Access AI product testing, free Cloud TPU access for open-source ML research, and Google product credits subject to Cloud Program eligibility. Linked Cloud Program — Prototyping tier: free Gemini API in Google AI Studio for pre-funded builders; Start tier: $2,000 USD in Google Cloud credits; Scale / Scale AI tiers: up to $200,000 USD (non-AI) or $350,000 USD (AI) in Cloud credits over 2 years (requires verifiable Pre-Seed to Series A funding)",
+    "equity": "0% (Google for Startups Accelerator: United States explicitly states it is equity-free with no fee)",
+    "date": "Accelerator: United States — applications currently closed (10-week hybrid program; interest registration open, next cohort dates not found). Linked Cloud Program — open year-round on a rolling basis (decisions typically within 5-7 days)",
+    "page": "https://startup.google.com/programs/accelerator/united-states/",
+    "date_read": "2026-12-30",
+    "found": "Accelerator: United States — not found. Linked Cloud Program — explicitly states Google screens applicant websites for AI-generated content and may reject applications if the startup's website contains a high volume of AI-generated text, images, or other content"
+  },
+  {
+    "name": "GitHub Secure Open Source Fund",
+    "money": "$10,000 USD per project paid directly to maintainers via GitHub Sponsors ($6,000 during the 3-week program, $2,000 at 6-month check-in, $2,000 at 12-month check-in), plus $10,000 USD in Azure credits (and potential eligibility for up to $150,000 USD in Azure infrastructure credits via Microsoft for Startups) and free access/training for GitHub Copilot and AutoFix",
+    "equity": "not found",
+    "date": "Open on a rolling basis and considered across all Program Sessions",
+    "page": "https://github.com/open-source/github-secure-open-source-fund",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Emergent Ventures",
+    "money": "Project-specific grant; application page explicitly states: 'There is NO typical grant range or average award amount – funding is project specific' (considers both very small trajectory-changing grants and larger moonshots)",
+    "equity": "not found",
+    "date": "Open application form; specific deadline or cycle dates not found",
+    "page": "https://mercatus.tfaforms.net/5099527",
+    "date_read": "2026-12-30",
+    "found": "Prohibited except for proofreading: 'Emergent Ventures no longer accepts AI-written applications. We will test all submissions and reject those using AI for anything other than proofreading.'"
+  },
+  {
+    "name": "LaunchKC Grants Competition",
+    "money": "$60,000 USD non-dilutive grant, plus 1 year of free office space in Downtown Kansas City, Missouri, quarterly programming, and mentorship",
+    "equity": "0% (nonprofit community benefit organization; explicitly takes no equity stake)",
+    "date": "Annual application cycle; most recent timeline on competition page was August 28 - September 24, 2025 (Finals in October, cohort announced November 17, 2025, program start January 2026); home page invites applications for the 2026 cohort, exact next window dates not found",
+    "page": "https://www.launchkc.org/competition/",
+    "date_read": "2026-12-30",
+    "found": "not found",
+    "move_to": "Kansas City, Missouri"
+  },
+  {
+    "name": "TechCrunch Startup Battlefield 200",
+    "money": "$100,000 USD equity-free prize for the overall winner; all 200 selected companies receive a fully funded exhibit demo booth and complimentary passes at TechCrunch Disrupt in San Francisco plus virtual prep masterclasses (no application or participation fees)",
+    "equity": "0% (TechCrunch takes no fees or equity and does not invest in participating startups)",
+    "date": "2026 applications closed June 8, 2026 (Startup Battlefield 200 notified and revealed August 2026; Disrupt 2026 winner announced October 15, 2026); 2027 opening dates not found",
+    "page": "https://techcrunch.com/startup-battlefield/about/",
+    "date_read": "2026-12-30",
+    "found": "Product demo video explicitly bans AI-generated demos ('no animated or AI-generated demos'); rules on using AI for written answers: not found"
+  },
+  {
+    "name": "AWS Activate Credits",
+    "money": "Activate Founders tier (self-funded/bootstrapped): starts at $1,000 USD in AWS Activate promotional credits, with select participants qualifying for up to $5,000 USD over time across 200+ AWS services, Amazon Bedrock models, and AWS Support Plans (Activate Portfolio tier offers up to $200,000 USD if affiliated with an Activate Provider Org ID)",
+    "equity": "not found",
+    "date": "Open year-round on a rolling basis; applications processed in order received with decisions in 5-10 business days (credits typically expire within 1-2 years)",
+    "page": "https://aws.amazon.com/startups/credits/",
+    "date_read": "2026-12-30",
+    "found": "Explicitly offers an official 'Apply using your AI agent' page and prompt for coding agents (Claude Code, Codex, Kiro, Cursor, VS Code, or any URL-fetching agent) to stage and prepare the application, requiring the human founder to approve installation and review and submit the application themselves"
+  },
+  {
+    "name": "Y Combinator",
+    "money": "$500,000 USD ($125,000 on a post-money SAFE + $375,000 on an uncapped MFN SAFE; no program fees), plus access to $12M+ in partner credits and deals",
+    "equity": "7% fixed equity on the $125,000 post-money SAFE, plus variable incremental equity from the $375,000 uncapped MFN SAFE converting on the lowest cap/most favorable terms of subsequent SAFEs or priced round, plus pro rata participation rights in future financing rounds",
+    "date": "Four batches per year (Winter, Spring, Summer, Fall). Spring 2027 batch (March-June 2027 in San Francisco): on-time deadline February 22, 2027 at 8:00 p.m. PT; video interviews in February and March; decisions by March 12, 2027 (within ~24 hours after interview). Late applications and Early Decision applications for future batches also accepted",
+    "page": "https://www.ycombinator.com/apply",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Techstars",
+    "money": "$220,000 USD ($20,000 via Post-Money Convertible Equity Agreement + $200,000 via uncapped MFN post-money Safe; $120,000 USD in Asia-Pacific programs via $20,000 CEA + $100,000 uncapped MFN Safe; no fee to join), plus $4M+ in alumni partner perks and credits",
+    "equity": "Minimum 5% common stock (via the $20,000 Post-Money Convertible Equity Agreement) plus variable additional equity from the $200,000 uncapped MFN Safe upon a priced round of at least $1,000,000, plus pro rata, digital assets, and drag-along rights via side letter",
+    "date": "Applications open in cycles, typically twice per year; specific opening and closing dates vary by individual accelerator on the accelerators page",
+    "page": "https://www.techstars.com/faq",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "HF0",
+    "money": "not found",
+    "equity": "not found",
+    "date": "not found",
+    "page": "https://www.hf0.com/",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Berkeley SkyDeck",
+    "money": "Cohort Track (20-25 teams per 6-month batch): $210,000 USD investment from Berkeley SkyDeck Fund ($200,000 noted in specialized Bio+Health, Chip & Quantum, Air & Space, and FinTech & Blockchain track descriptions), subject to a $7,500 USD program fee, plus $750K+ in-kind partner resources. Pad-13 Incubator Track (60-80 teams): $0 guaranteed upfront investment; charges a $500 USD fee (or optional 1% equity to UC Berkeley)",
+    "equity": "Cohort Track: 7.25% equity (standard post-money cap SAFE or other agreed form; plus $7,500 program fee), plus SkyDeck Fund option to invest up to 10% of the first institutional round. Pad-13 Track: $500 fee or optional 1% equity to UC Berkeley, plus SkyDeck Fund option to invest up to 10% of an institutional round on the same terms",
+    "date": "Two batches per year. Batch 23: applications were July 20 - August 21, 2026; interviews September 8 - October 5, 2026; program runs November 2, 2026 - April 15, 2027 (Demo Day April 2027). Batch 24: applications open in January 2027 (exact closing date not found)",
+    "page": "https://skydeck.berkeley.edu/apply/",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "ERA",
+    "money": "$150,000 USD on a post-money SAFE (amount does not vary by number of founders) plus potential follow-on funding, free New York City office space, and partner credits (including up to $250K Google Cloud, up to $250K Azure, $25K AWS, $120K IBM Cloud, $5K OpenAI, $1.5K Anthropic)",
+    "equity": "6% post-money SAFE (converts into preferred shares representing 6% fully diluted capitalization at the next equity round immediately prior to new round money)",
+    "date": "Two 4-month programs per year starting in January and June. Winter 2027 Cohort: application form remains open online; posted deadline on /apply/ was November 2, 2026 for January 11, 2027 program start (Summer 2027 dates not found)",
+    "page": "https://www.eranyc.com/apply/",
+    "date_read": "2026-12-30",
+    "found": "not found",
+    "move_to": "New York City"
+  },
+  {
+    "name": "South Park Commons",
+    "money": "Founder Fellowship: $1,000,000 USD total ($400,000 upfront + $600,000 guaranteed in the next external funding round) plus up to $1M in partner credits and perks. Member Residency (6-month exploratory community membership): $0 funding, no membership fees or dues. Direct fund investments outside Fellowship: $100,000 to $10M+ on flexible terms",
+    "equity": "Founder Fellowship: 7% upfront on a standard SAFE (for the $400,000 upfront investment, plus $600,000 guaranteed in the next external round). Member Residency: 0% equity and no automatic SPC investment rights",
+    "date": "Fall 2026 Founder Fellowship deadline was August 2, 2026 (interview notices by August 30; bootcamp late September - late November 2026). Unified interest/application form at /apply is open on a rolling basis (process takes 2-4 weeks; 2027 Fellowship cohort deadline not found)",
+    "page": "https://www.southparkcommons.com/news/f26-founder-fellowship",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Antler",
+    "money": "Initial pre-seed commitment typically $500,000 to $1,000,000 USD for companies approved by the Investment Committee, plus $650,000 USD in partner credits (no fee to join the Residency; Residency admission does not guarantee funding)",
+    "equity": "not found",
+    "date": "Applications reviewed year-round on a rolling basis; new Residency cohorts invited monthly",
+    "page": "https://us.antler.co/",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Entrepreneurs First",
+    "money": "Two U.S. pathways: (1) Main Funding Pathway (ready to build full-time now): up to $250,000 USD upfront on Day 1 ($125,000 from EF + optional $125,000 from EF and Transpose Platform) plus 3 months San Francisco residency/office and $600,000+ in partner credits ($350K Azure, $250K+ OpenAI/Anthropic/GitHub/etc.); (2) Exploratory Fellowship Residency: $10,000 USD grant plus 3 months San Francisco housing",
+    "equity": "Main Funding Pathway: 8% equity via $125,000 post-money SAFE, plus optional $125,000 via uncapped MFN SAFE (available upon relocating to San Francisco and incorporating as a Delaware C-Corp). Exploratory Fellowship Residency: 0% (equity-free $10,000 grant; need not be repaid)",
+    "date": "U.S. Funding & Fellowships accept applications on a rolling basis year-round (EF Start 7-day remote challenge and Fulcrum sprints start weekly via apply.joinef.com)",
+    "page": "https://www.joinef.com/faqs/us/",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "Neo",
+    "money": "not found",
+    "equity": "not found",
+    "date": "not found",
+    "page": "https://neo.com/residency",
+    "date_read": "2026-12-30",
+    "found": "not found"
+  },
+  {
+    "name": "a16z speedrun",
+    "money": "Up to $1,000,000 USD ($500,000 upfront + up to $500,000 in the next qualifying round of $2M+ within 18 months; $0 fees), plus $10M+ in credits from 200+ partners",
+    "equity": "10% upfront on a SAFE (for the initial $500,000 check; no board seat, includes pro rata rights in future rounds and requires an early-hire option pool, plus up to $500,000 in the next $2M+ round within 18 months)",
+    "date": "Reviewed year-round on a rolling basis (decisions in 4-6 weeks, targeting a 2-week close); two SF residencies per year. SR008 window was October 12 - November 1, 2026 (residency runs February 1 - April 18, 2027; Demo Day April 13, 2027); applications submitted after November 1, 2026 are reviewed for SR009 (starts late July 2027; Demo Day October 5, 2027)",
+    "page": "https://speedrun.a16z.com/faq",
+    "date_read": "2026-12-30",
+    "found": "Video pitch: FAQ explicitly instructs founders to speak to the camera themselves in their own words rather than using an AI-generated voice. Written answers: official application guide linked from the FAQ encourages using AI to distill thoughts, tighten prose, and make delivery concise, provided the market framing, validation, and insights come from the founder"
+  }
+]
