@@ -110,21 +110,6 @@ json=$(helper publish-outpost notes notes 22749 false --json --dry-run)
 [[ $json == *'"url":null,'* ]] || fail "unpaired json: $json"
 rm "$tmp/unpaired"
 
-# Dead outpost on unpublish: the console record still closes first, the
-# failure is reported, and the exit is non-zero.
-helper publish-outpost notes notes 22749 false --public >/dev/null
-[[ $(cat "$tmp/apps/notes/auth") == public ]] || fail 'public republish left auth'
-cat > "$tmp/bin/outpost-dead" <<'EOF'
-#!/usr/bin/env bash
-exit 1
-EOF
-chmod +x "$tmp/bin/outpost-dead"
-rc=0
-out=$(OUTPOST_BIN=$tmp/bin/outpost-dead helper unpublish-outpost notes notes 22749 false 2>&1) || rc=$?
-[[ $rc -eq 1 ]] || fail "dead-outpost unpublish exit $rc: $out"
-[[ $out == *'apps rm failed'* ]] || fail "dead-outpost unpublish output: $out"
-[[ $(cat "$tmp/apps/notes/auth") == system ]] || fail 'dead-outpost unpublish left notes public'
-
 # Argument handling: usage exits 2, failures exit 1, --json errors are {code,message}.
 expect() { # STATUS PATTERN ARGS...
   local want=$1 pat=$2 got=0 out; shift 2

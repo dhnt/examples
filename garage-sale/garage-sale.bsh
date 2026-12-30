@@ -81,6 +81,14 @@ EOF
 case "${1:-}" in
   publish-outpost) shift; publish "$@" ;;
   unpublish-outpost)
+    # Close the shop here first: a silent outpost must not leave it public.
+    case " ${*:2} " in
+      *" --dry-run "*) ;;
+      *)
+        if [[ $("$runner" app show garage-sale --field auth 2>/dev/null) == public ]]; then
+          "$runner" app set garage-sale --auth system >/dev/null || { echo 'garage-sale: the shop could not be closed and is still public. Run: bashy app set garage-sale --auth system' >&2; exit 1; }
+        fi ;;
+    esac
     kit_outpost unpublish-outpost garage-sale garage-sale "$port" true "${@:2}"
     case " ${*:2} " in
       *" --json "*|*" --dry-run "*) ;;
