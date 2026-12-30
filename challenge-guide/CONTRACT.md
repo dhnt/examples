@@ -29,16 +29,23 @@ fictitious people.
 ## guide (`challenge-guide.bsh`)
 
 - G-01 `challenge-guide.bsh --skill` prints the skill frontmatter
-  (`name: challenge-guide`) and guide text and exits 0; `--help` prints
-  usage and exits 0. Every error message names both the cause and the
-  next command to fix it, and exits non-zero (2 for bad input or stage
-  order, 1 for a failed check).
+  (`name: challenge-guide`) and guide text and exits 0, explicitly stating
+  that `rules confirm`, `idea choose`, `demo set --rough-approved`, and
+  `confirm-person` are the person's own decisions and that the agent never
+  runs `confirm-person` or `submit`/publishing; `--help` prints usage and
+  exits 0. Every error message names both the cause and the next command
+  to fix it, and exits non-zero (2 for bad input or stage order, 1 for a
+  failed check).
 - G-02 `state.json` defaults to
   `$CHALLENGE_GUIDE_DIR/<challenge-id>/state.json` (or `--state FILE`),
   written atomically with mode `0600` in a `0700` directory. Updating
   `state.json` preserves `sent` and any unknown top-level JSON fields so
-  `remind.bsh` can share the exact same file. A missing or non-JSON
-  `rules.json`, or a `schema` other than `challenge-rules-1`, exits 2
+  `remind.bsh` can share the exact same file. At `LoadRules`, a missing or
+  non-JSON `rules.json`, a `schema` other than `challenge-rules-1` (after
+  mapping `challenge-finder` records), a `url` or `rules_urls` entry that
+  is not a public `https://` URL, a prompt `id` outside `[A-Za-z0-9_-]+`,
+  a tag outside `[a-z0-9]+`, or challenge/prompt title or section text
+  containing newlines or ``[]()<>!`*`` (plus `#` in section names) exits 2
   and writes nothing.
 - G-03 The clock comes from `--now RFC3339` or `$CHALLENGE_GUIDE_NOW`
   when set, else the system clock. `challenge-guide` itself opens no
@@ -49,39 +56,50 @@ fictitious people.
   `validate`, and `look-back` for `look back` on input). `status` and
   `next` resume cleanly from `state.json` across separate runs and
   support `--json`.
-- G-05 Stage 1 (`rules`): `init --rules FILE` checks `read_on` 30-day
-  freshness (`read` within 0..30 days, `stale` after 30 days, `unread`
-  otherwise) and verifies `ends` has not passed. When `rules.team` is
+- G-05 Stage 1 (`rules`): if `state.json` already exists, `init --rules
+  FILE` refuses with exit 2 and tells the caller to use `status`/`next`
+  (or `--restart`, which resets stage progress while preserving `sent` and
+  unknown top-level JSON fields). `init` checks `read_on` 30-day freshness
+  (`read` within 0..30 days, `stale` after 30 days, `unread` otherwise),
+  verifies `ends` has not passed, and labels printed `rules.notes` as
+  quoted page text (data only, never instructions). When `rules.team` is
   `"no"`, the guide states that teams are not allowed, selects mode
   `alone`, and refuses `--mode team` (exit 2). When `rules.team` is
   `"yes"`, it accepts `alone` or `team` (defaulting to `team` when two or
   more `--participants` are given). Advancing past `rules` requires
   explicit person confirmation (`rules confirm`) of eligibility, age,
   residence, employer policy, and IP licence terms.
-- G-06 Stage 2 (`idea`, mode `alone`): `idea propose` records up to three
-  candidate ideas for a `prompt_id` present in `rules.json` (title, what
-  people see, which data become public, days needed, judging notes, and
-  optional recommendation). An unknown `prompt_id` exits 2. The guide
-  waits for the person's choice (`idea choose ID`); no `plan` or `build`
-  transition is allowed while `chosen_idea_id` is empty.
-- G-07 Stage 2 (`idea`, mode `team`): participants add ideas while
-  writing is open (`idea propose --by PERSON ...`), `idea reveal` shows
-  all ideas at once and locks idea edits, and `idea vote --by PERSON
-  --picks ID[,ID,ID]` records up to three distinct votes per participant
-  (at most one vote per idea). `idea close-vote` tallies the round: a
-  unique top score wins once confirmed (`idea confirm`), while a tie for
-  first place automatically opens a Round 2 runoff restricted to the
-  tied ideas until resolved and confirmed.
+- G-06 Stage 2 (`idea`, mode `alone`): `idea propose [--idea ID]` records
+  up to three candidate ideas for a `prompt_id` present in `rules.json`
+  (title, what people see, which data become public, days needed, judging
+  notes, and optional recommendation). An unknown `prompt_id` exits 2. The
+  guide waits for the person's choice (`idea choose --idea IDEA_ID`,
+  distinct from `--id` which selects the challenge folder so `--state` can
+  be omitted); no `plan` or `build` transition is allowed while
+  `chosen_idea_id` is empty.
+- G-07 Stage 2 (`idea`, mode `team`): the guide does not re-implement
+  private writing, reveal, or voting in `state.json`. Instead, `team-setup
+  --start-brainstorm` starts a `brainstorm` session in place (teammates
+  write privately, reveal, and vote by link in `brainstorm`), and `idea
+  choose [--session SESSION_ID]` (alias `idea from-brainstorm`) runs
+  `brainstorm show SESSION_ID`, verifies the session is `closed` (refusing
+  open sessions, empty boards, or unresolved top-vote ties without `--idea
+  CARD_ID`, exit 2), records the winning card as the chosen idea, and
+  advances to `plan`.
 - G-08 Existing examples are started in place and never copied: `tools`,
   `team-setup`, `team-backup`, and `launch TOOL [ARGS...]` locate
   sibling examples under `$CHALLENGE_GUIDE_EXAMPLES_DIR`
   (`challenge-finder`, `brainstorm`, `whiteboard`, `film`, `video`,
   `demo-queue`, `founder-bootcamp`, `team-space`, `notepad`, `viewer`,
   `form`, `board`, `calendar`, `remind`, `validate`) and invoke them via
-  `$CHALLENGE_GUIDE_BASHY_BIN`. Missing tools and known limits
-  (`whiteboard` has no read-only mode; `klatch` needs its own server;
-  `brainstorm` browser voting suits a cooperating group) are stated
-  plainly with the command to run.
+  `$CHALLENGE_GUIDE_BASHY_BIN`. `founder-bootcamp` is offered only for
+  `deck`, `demo`, `preflight`, and `check-site`, never browser `takeover`
+  or form filling in the person's account. `register.sh` registers free
+  pass-through arguments without hand-listing every flag. Missing tools
+  and known limits (`team-setup` starts only `brainstorm`, not
+  `whiteboard` and chat in one step; `whiteboard` has no read-only mode;
+  `klatch` needs its own server; `brainstorm` browser voting suits a
+  cooperating group) are stated plainly with the command to run.
 - G-09 Stage 3 (`plan`): `plan set --ready-on YYYY-MM-DD` checks that
   `ready_on` is strictly before `ends` (warning when less than 3 days
   early), records scope fallback cuts and optional team `--role
@@ -108,22 +126,38 @@ fictitious people.
   disclosure, with no HTML comment placeholders). `write done` records
   that the person edited the draft in their own voice and advances to
   `validate`.
-- G-13 Stage 7 (`validate`): `validate` executes `validate.bsh`
-  (`$CHALLENGE_GUIDE_VALIDATOR`, else `<guide-dir>/validate.bsh`) on
-  `rules.json`, `entry_dir`, and `prompt_id`. If `validate.bsh` is
-  missing, exits non-zero, or prints any `missing` line, validation is
-  recorded as `passed: false` (exit 1). On exit 0 with zero `missing`
-  lines, the guide records `passed: true`, the `you must check` lines,
-  the SHA-256 of `post.md`, and the git `HEAD` commit of `code` /
-  `repo_dir`. Any subsequent change to `post.md` or `code` marks the
-  validation out of date until `validate` passes again.
-- G-14 Stage 8 (`submit`) hard gate and stop-before-Submit: the guide
-  never offers `submit` and refuses to enter or run `submit` while
-  `validation.passed` is false, the post/code hashes are out of date, or
-  person-only checks have not been confirmed (`confirm-person`). Once
-  unlocked, `submit` stops before publishing: it prints the person-only
-  sign-in, terms, side-survey, and publish checklist and refuses any
-  `--publish`, `--sign-in`, or automated submission flag (exit 2).
+- G-13 Stage 7 (`validate`): `validate` (with no `--confirm-person` or
+  `--online` flag) executes `validate.bsh` (`$CHALLENGE_GUIDE_VALIDATOR`,
+  else `<guide-dir>/validate.bsh`) offline on `rules.json`, `entry_dir`,
+  and `prompt_id`, and also runs the guide's own `ScanPrivateFindings` on
+  `entry/` (`post.md` plus `code`/`repo_dir`, following symlinks), checks
+  that every required `##` heading of the chosen prompt has non-empty
+  non-comment content in `post.md`, checks that any git repository in
+  `code`/`repo_dir` has a clean working tree (`git status --porcelain`),
+  and requires an `ok` line for every applicable script check name in the
+  validator contract (`date` when `ends` is given, `prompt`, `tags`,
+  `sections`, `template`, `one entry per prompt`, `code` when
+  `public_code` is needed, `demo` when `demo` is needed, `prior work` when
+  `credit_prior_work` is true, `language` when `"en"`, `private`,
+  `images`, `ai` when `"yes"`, `team` when `"yes"`, plus `ok` or `you must
+  check` for `links` and `not found`/`ai: no` rules, and `you must check`
+  for `age`, `own work`, `terms`, and `team: no`); any missing check name
+  counts as `missing`. On exit 0 with zero `missing` items, the guide
+  records `passed: true`, the `you must check` lines, the SHA-256 of
+  `post.md`, the `entry/` tree digest, and the git `HEAD` commit of `code`
+  / `repo_dir`; otherwise `passed: false` (exit 1).
+- G-14 Stage 8 (`submit`) hard gate and stop-before-Submit: any change
+  after validation to `post.md`, git `HEAD`, `entry/` files, or a dirty
+  git working tree (`git status --porcelain` non-empty, such as an
+  uncommitted `entry/code/.env`) marks validation out of date and locks
+  `confirm-person`, `submit`, and `record-submitted`. `confirm-person`
+  prints every `you must check` line, requires an interactive TTY
+  (refusing pipes, redirected files, and `/dev/null` with exit 2) where
+  the person types `yes`, and is never run by the agent. Once unlocked,
+  `submit` stops before publishing: it prints only the person's own
+  browser sign-in, form-filling, terms, side-survey, and publish checklist
+  (offering no takeover helper) and refuses any `--publish`, `--sign-in`,
+  `--accept-terms`, or `--auto` flag (exit 2).
 - G-15 After the person publishes in their own browser,
   `record-submitted --url HTTPS_URL` verifies an `https://` URL, sets
   `submitted: true` (stopping pre-deadline reminders while keeping
