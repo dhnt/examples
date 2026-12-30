@@ -956,7 +956,7 @@ func priorLines(rules map[string]any, p post) []finding {
 	}
 	for _, s := range sectionsOf(p.body) {
 		f := fold(s.name)
-		if (strings.Contains(f, "priorwork") || strings.Contains(f, "credits") || strings.Contains(f, "acknowledgements")) && hasContent(s.text) {
+		if (strings.Contains(f, "priorwork") || strings.Contains(f, "credits") || strings.Contains(f, "acknowledg")) && hasContent(s.text) {
 			return []finding{{"ok", "prior work", "credited under ## " + s.name}}
 		}
 	}
@@ -1092,10 +1092,23 @@ func imageLines(entryDir string, p post) []finding {
 }
 
 var aiToolRe = regexp.MustCompile(`(?i)\b(chatgpt|gpt-?\d|claude|copilot|gemini|cursor|codex|deepseek|llama|mistral|qwen|openai|anthropic|ai|llm|language model)\b`)
+var denialRe = regexp.MustCompile(`(?i)\b(no|not|without|never|none)\b|n['’]t`)
+
+// aiTool returns the AI tool the post names: the first one in a line
+// that does not deny it. "No AI help was used" is a disclaimer, not a
+// tool; only the person can say whether it is true.
+func aiTool(body string) string {
+	for _, l := range strings.Split(body, "\n") {
+		if m := aiToolRe.FindString(l); m != "" && !denialRe.MatchString(l) {
+			return m
+		}
+	}
+	return ""
+}
 
 // aiLine is rule 21: AI help allowed, or not, or not found.
 func aiLine(rules map[string]any, p post) []finding {
-	tool := aiToolRe.FindString(p.body)
+	tool := aiTool(p.body)
 	switch fact(rules, "ai_allowed") {
 	case "yes":
 		if tool != "" {

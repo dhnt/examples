@@ -675,6 +675,8 @@ func TestPriorWorkRule(t *testing.T) {
 		{"a line", withPost("## Prior work\nBuilt on the archive script from last year.", "Prior work: none"), "ok prior work: stated in a Prior work: line"},
 		{"nothing", withPost("## Prior work\nBuilt on the archive script from last year.", ""), "missing prior work: name the prior work you built on, with a link, or write \"Prior work: none\""},
 		{"empty heading", withPost("Built on the archive script from last year.", ""), "missing prior work: name the prior work you built on, with a link, or write \"Prior work: none\""},
+		{"US spelling", withPost("## Prior work\nBuilt on the archive script from last year.", "## Acknowledgments\nBuilt on the archive script from last year."),
+			"ok prior work: credited under ## Acknowledgments"},
 	} {
 		f := newFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
@@ -802,6 +804,7 @@ func TestImagesRule(t *testing.T) {
 // 21: AI help allowed says what the post names; not allowed or not found is for the person.
 func TestAIRule(t *testing.T) {
 	withAI := withPost("Weekend work with plain HTML.", "Weekend work with plain HTML, with Claude for the first draft.")
+	disclaimer := withPost("Weekend work with plain HTML.", "Weekend work with plain HTML.\nNo AI help was used.")
 	for _, tc := range []struct {
 		name, allowed string
 		files         map[string]string
@@ -809,7 +812,10 @@ func TestAIRule(t *testing.T) {
 	}{
 		{"allowed, none named", "yes", goodFiles(), "ok ai: AI help is allowed; the post names no AI tool"},
 		{"allowed, one named", "yes", withAI, "ok ai: AI help is allowed; the post names Claude"},
+		{"allowed, a disclaimer", "yes", disclaimer, "ok ai: AI help is allowed; the post names no AI tool"},
 		{"not allowed, one named", "no", withAI, "missing ai: AI help is not allowed in this challenge"},
+		{"not allowed, the general word", "no", withPost("Weekend work with plain HTML.", "Weekend work with plain HTML and some AI for the text."), "missing ai: AI help is not allowed in this challenge"},
+		{"not allowed, a disclaimer", "no", disclaimer, "you must check ai: only you can say that no AI help was used"},
 		{"not allowed, none named", "no", goodFiles(), "you must check ai: only you can say that no AI help was used"},
 		{"not found", "not found", goodFiles(), "you must check ai: not found — read the rules page about AI help"},
 	} {

@@ -98,7 +98,8 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     whole post) has a link or an image; `missing` otherwise ("a link to the
     deployed project, a demo video, or screenshots under ## Demo").
 17. `prior work` (`credit_prior_work` true): `ok` when a heading with the
-    words `prior work`, `credits` or `acknowledgements` has text under it,
+    words `prior work`, `credits` or `acknowledg…` (either spelling) has
+    text under it,
     or a line starts with `Prior work:` and says something. `missing`
     otherwise ("name the prior work you built on, with a link, or write
     `Prior work: none`"). `false`: the line is not printed; not found:
@@ -130,7 +131,8 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
 21. `ai` (`ai_allowed`): `yes` is `ok` and says whether the post names an AI
     tool. `no` is `missing` when the post names one ("AI help is not
     allowed in this challenge") and `you must check` when it does not (only
-    the person can say none was used). `not found` is `you must check`.
+    the person can say none was used). A line that denies it ("No AI help
+    was used") names no tool. `not found` is `you must check`.
 
 ### Only a person can say
 
