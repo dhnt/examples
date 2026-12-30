@@ -369,7 +369,7 @@ func TestPersonLinesAndCount(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	if got := line(t, out, "9 ok, "); got != "9 ok, 0 missing, 5 you must check" {
+	if got := line(t, out, "13 ok, "); got != "13 ok, 0 missing, 5 you must check" {
 		t.Fatalf("count: %q", got)
 	}
 	if !strings.HasPrefix(out, "Test Challenge: https://example.com/challenges/test ; https://example.com/page/test-rules — clock: ") {
@@ -405,7 +405,7 @@ func TestPromptRule(t *testing.T) {
 
 	goals := strings.Replace(strings.Replace(goodPost, "prompt: archive", "prompt: goals", 1),
 		"*This is a submission for the [Test Challenge: Build Your Archive](https://example.com/challenges/test)*\n\n", "", 1)
-	f = newFixture(t, goodRules, map[string]string{"post.md": goals})
+	f = newFixture(t, goodRules, postFiles(goals))
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "ok prompt:"); got != "ok prompt: Write About Your Goals (goals)" {
@@ -413,7 +413,7 @@ func TestPromptRule(t *testing.T) {
 	}
 
 	none := strings.Replace(goals, "prompt: goals", "", 1)
-	f = newFixture(t, goodRules, map[string]string{"post.md": none})
+	f = newFixture(t, goodRules, postFiles(none))
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	if got := line(t, out, "missing prompt:"); got != "missing prompt: say which prompt this entry is for" {
@@ -424,7 +424,7 @@ func TestPromptRule(t *testing.T) {
 	}
 
 	wrongPage := strings.Replace(goodPost, "(https://example.com/challenges/test)*", "(https://elsewhere.example/x)*", 1)
-	f = newFixture(t, goodRules, map[string]string{"post.md": wrongPage})
+	f = newFixture(t, goodRules, postFiles(wrongPage))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := line(t, out, "missing prompt:"); got != "missing prompt: the submission line names https://elsewhere.example/x, this challenge's page is https://example.com/challenges/test" {
 		t.Fatalf("other page: %q", got)
@@ -464,6 +464,11 @@ func TestTagsRule(t *testing.T) {
 	}
 }
 
+// postFiles is an entry folder with this post and its picture.
+func postFiles(body string) map[string]string {
+	return map[string]string{"post.md": body, "shot.png": "png"}
+}
+
 // withPost is the good entry with the post changed by each replacement.
 func withPost(pairs ...string) map[string]string {
 	files := goodFiles()
@@ -495,7 +500,7 @@ func TestSectionsRule(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost})
+	f := newFixture(t, goodRules, postFiles(goalsPost))
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "sections"); got != "ok sections: none required" {
 		t.Fatalf("no required sections: %q", got)
@@ -570,7 +575,7 @@ func TestLinksRule(t *testing.T) {
 	if got := ruleLine(t, out, "links"); got != want {
 		t.Fatalf("bad links:\n got %q\nwant %q", got, want)
 	}
-	f = newFixture(t, goodRules, map[string]string{"post.md": noLinkPost})
+	f = newFixture(t, goodRules, postFiles(noLinkPost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "links"); got != "ok links: none" {
 		t.Fatalf("no links (a picture file is not a link): %q", got)
@@ -597,9 +602,9 @@ func TestCodeRule(t *testing.T) {
 		{"same address", withCode("git@git.example:octo/archive.git"), "ok code: " + repo},
 		{"another address", withCode("https://other.example/octo/archive"),
 			"missing code: the code folder pushes to https://other.example/octo/archive, the post names " + repo + " — make them the same"},
-		{"no link under Code", withPost("The repository is [octo/archive](" + repo + ").", "Coming soon."),
+		{"no link under Code", withPost("The repository is [octo/archive]("+repo+").", "Coming soon."),
 			"missing code: add a link to your public repository under ## Code"},
-		{"one path part only", withPost("The repository is [octo/archive](" + repo + ").", "See https://git.example/octo."),
+		{"one path part only", withPost("The repository is [octo/archive]("+repo+").", "See https://git.example/octo."),
 			"missing code: add a link to your public repository under ## Code"},
 	} {
 		f := newFixture(t, goodRules, tc.files)
@@ -632,7 +637,7 @@ func TestDemoRule(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost})
+	f := newFixture(t, goodRules, postFiles(goalsPost))
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " demo: ") {
 		t.Fatalf("prompt without demo: no demo line:\n%s", out)
@@ -666,6 +671,131 @@ func TestPriorWorkRule(t *testing.T) {
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "prior work"); got != "you must check prior work: not found — read the rules page" {
 		t.Fatalf("not found: %q", got)
+	}
+}
+
+// 18: English function words in the post; another script is missing; else the person reads.
+func TestLanguageRule(t *testing.T) {
+	russian := strings.Replace(goodPost, "A page that shows the year month by month.",
+		"Привет мир, это мой архив за год. Здесь собраны все записи и заметки, которые я делал каждый месяц и неделю.", 1)
+	latin := "---\ntitle: Archive\ntags: [testchallenge]\nprompt: archive\n---\n" +
+		"Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"english", goodFiles(), "ok language: English"},
+		{"another script", map[string]string{"post.md": russian}, "missing language: the post is not in English; en is the challenge's language"},
+		{"cannot tell", map[string]string{"post.md": latin}, "you must check language: the script cannot tell — read the post yourself"},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "language"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	f := newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes", "language": "fr",`, 1), goodFiles())
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "language"); got != "you must check language: the script checks English only; fr is asked" {
+		t.Fatalf("other language: %q", got)
+	}
+	f = newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes",`, 1), goodFiles())
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if strings.Contains(out, " language: ") {
+		t.Fatalf("no language asked: no line:\n%s", out)
+	}
+}
+
+// 19: no secret, address, home path or secret file in post.md or code.
+func TestPrivateRule(t *testing.T) {
+	key := "AIza" + strings.Repeat("a", 35)
+	dirty := "API_KEY = \"" + key + "\"\npassword: \"hunter2hunter2hunter2\"\nmail me: someone@mail.example.org\n"
+	files := goodFiles()
+	files["code/config.py"] = dirty
+	f := newFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	want := "missing private: code/config.py:1 — an API key; code/config.py:2 — a password; code/config.py:3 — an e-mail address" +
+		" — remove it before the post or the repository is public"
+	if got := ruleLine(t, out, "private"); got != want {
+		t.Fatalf("findings:\n got %q\nwant %q", got, want)
+	}
+	if strings.Contains(out, key) || strings.Contains(out, "hunter2") || strings.Contains(out, "someone@") {
+		t.Fatalf("the finding itself must never be printed:\n%s", out)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"clean", goodFiles(), "ok private: nothing found in 2 files"},
+		{"skipped folders and templates", map[string]string{"post.md": goodPost, "code/node_modules/x/index.js": "token = " + strings.Repeat("t", 20) + "\n",
+			"code/.git/config": "[remote \"origin\"]\n\turl = https://example.com/octo/archive\n", "code/.env.example": "API_KEY=\n",
+			"code/vendor/lib.go": "const Key = \"AKIA" + strings.Repeat("B", 16) + "\"\n"}, "ok private: nothing found in 2 files"},
+		{"placeholders", map[string]string{"post.md": goodPost, "code/README.md": "token: your-token-here\napi_key = <your key>\nOPENAI_KEY=sk-" + strings.Repeat("x", 24) + "\npassword = xxxxxxxxxxxxxxxx\n"},
+			"ok private: nothing found in 2 files"},
+		{"a secret file", map[string]string{"post.md": goodPost, "code/.env": "A=1\n", "code/certs/server.pem": "x\n", "code/id_ed25519": "x\n", "code/keys/signing.key": "x\n"},
+			"missing private: code/.env — a secret file; code/certs/server.pem — a secret file; code/id_ed25519 — a secret file (4 findings) — remove it before the post or the repository is public"},
+		{"a service account home", map[string]string{"post.md": goodPost, "code/README.md": "Cache in /home/_apt/cache and /var/lib/app.\n"},
+			"ok private: nothing found in 2 files"},
+		{"home paths", map[string]string{"post.md": goodPost, "code/README.md": "# Archive\nRun from /Users/someone/Desktop/archive (or /home/_apt/cache).\nPath C:\\Users\\someone\\archive on Windows.\n"},
+			"missing private: code/README.md:2 — a home path; code/README.md:3 — a home path — remove it before the post or the repository is public"},
+		{"a local address in the post", withPost("A page that shows the year month by month.", "Served from http://192.168.1.20:8080 and http://printer.local/."),
+			"missing private: post.md:9 — a local network address — remove it before the post or the repository is public"},
+		{"a binary file is skipped", map[string]string{"post.md": goodPost, "code/shot.png": "\x89PNG\x00\x10" + key + "\n", "code/README.md": "# Archive\n"},
+			"ok private: nothing found in 2 files"},
+	} {
+		f = newFixture(t, goodRules, tc.files)
+		out, _ = f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "private"); got != tc.want {
+			t.Fatalf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// 20: every picture has a text, and a file source beside post.md.
+func TestImagesRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"a picture with a text", goodFiles(), "ok images: 1 pictures, each with a text"},
+		{"no text", withPost("![The archive page](shot.png)", "![](shot.png)"), "missing images: shot.png: describe the picture"},
+		{"file not there", withPost("![The archive page](shot.png)", "![The archive page](missing.png)"), "missing images: missing.png is not beside post.md"},
+		{"html picture", withPost("![The archive page](shot.png)", `<img src="shot.png">`), "missing images: shot.png: describe the picture"},
+		{"html picture with a text", withPost("![The archive page](shot.png)", `<img alt="The archive page" src="https://example.com/s.png">`), "ok images: 1 pictures, each with a text"},
+		{"none", postFiles(noLinkPost), "ok images: none"},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "images"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// 21: AI help allowed says what the post names; not allowed or not found is for the person.
+func TestAIRule(t *testing.T) {
+	withAI := withPost("Weekend work with plain HTML.", "Weekend work with plain HTML, with Claude for the first draft.")
+	for _, tc := range []struct {
+		name, allowed string
+		files         map[string]string
+		want          string
+	}{
+		{"allowed, none named", "yes", goodFiles(), "ok ai: AI help is allowed; the post names no AI tool"},
+		{"allowed, one named", "yes", withAI, "ok ai: AI help is allowed; the post names Claude"},
+		{"not allowed, one named", "no", withAI, "missing ai: AI help is not allowed in this challenge"},
+		{"not allowed, none named", "no", goodFiles(), "you must check ai: only you can say that no AI help was used"},
+		{"not found", "not found", goodFiles(), "you must check ai: not found — read the rules page about AI help"},
+	} {
+		f := newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes"`, `"ai_allowed": "`+tc.allowed+`"`, 1), tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "ai"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

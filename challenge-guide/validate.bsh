@@ -41,9 +41,11 @@ bashy --bashsharp validate.bsh --online rules.json entry/ PROMPT_ID
 
 ~~~go as go
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -263,6 +265,7 @@ type post struct {
 	front map[string]string
 	tags  []string
 	body  string
+	raw   string
 }
 
 var keyRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$`)
@@ -275,7 +278,7 @@ func readPost(path string) (post, string) {
 		return post{}, "post.md cannot be read: " + path
 	}
 	text := strings.ReplaceAll(string(b), "\r\n", "\n")
-	p := post{front: map[string]string{}}
+	p := post{front: map[string]string{}, raw: text}
 	if strings.HasPrefix(text, "---\n") {
 		rest := text[4:]
 		if end := strings.Index(rest, "\n---"); end >= 0 {
@@ -834,6 +837,288 @@ func priorLines(rules map[string]any, p post) []finding {
 	return []finding{{"missing", "prior work", "name the prior work you built on, with a link, or write \"Prior work: none\""}}
 }
 
+var proseFenceRe = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
+var proseCodeRe = regexp.MustCompile("`[^`\n]*`")
+var proseURLRe = regexp.MustCompile(`(?:https?://|www\.)\S+`)
+var proseTagRe = regexp.MustCompile(`<[^>]*>`)
+var wordRe = regexp.MustCompile(`[\p{L}\p{N}']+`)
+
+// englishWords are the function words whose share says "English".
+var englishWords = strings.Fields("the and i to a of in my for is it that this with on was are be have what how not but as at from or an by so we you")
+
+// isEnglish says whether a word is one of them.
+func isEnglish(w string) bool {
+	for _, e := range englishWords {
+		if e == w {
+			return true
+		}
+	}
+	return false
+}
+
+// proseText is the body without code, addresses, pictures and tags: the
+// words a reader reads.
+func proseText(body string) string {
+	t := proseFenceRe.ReplaceAllString(body, " ")
+	t = proseCodeRe.ReplaceAllString(t, " ")
+	t = mdLinkRe.ReplaceAllString(t, "$1")
+	t = proseURLRe.ReplaceAllString(t, " ")
+	t = commentRe.ReplaceAllString(t, " ")
+	return proseTagRe.ReplaceAllString(t, " ")
+}
+
+// languageLines is rule 18: English function words in at least 5 % of the
+// words; more than 30 % non-Latin letters is not the challenge's language.
+func languageLines(rules map[string]any, p post) []finding {
+	lang := strings.ToLower(str(rules, "language"))
+	if lang == "" || lang == "not found" {
+		return nil
+	}
+	if lang != "en" && lang != "english" {
+		return []finding{{"you must check", "language", "the script checks English only; " + str(rules, "language") + " is asked"}}
+	}
+	text := proseText(p.body)
+	words := wordRe.FindAllString(text, -1)
+	english := 0
+	for _, w := range words {
+		if isEnglish(strings.ToLower(w)) {
+			english++
+		}
+	}
+	letters, nonLatin := 0, 0
+	for _, r := range text {
+		if unicode.IsLetter(r) {
+			letters++
+			if r >= 0x0250 {
+				nonLatin++
+			}
+		}
+	}
+	switch {
+	case letters > 0 && float64(nonLatin) > 0.3*float64(letters):
+		return []finding{{"missing", "language", "the post is not in English; " + str(rules, "language") + " is the challenge's language"}}
+	case len(words) > 0 && float64(english) >= 0.05*float64(len(words)):
+		return []finding{{"ok", "language", "English"}}
+	default:
+		return []finding{{"you must check", "language", "the script cannot tell — read the post yourself"}}
+	}
+}
+
+// image is a picture of the post with its text and its source.
+type image struct {
+	text   string
+	source string
+}
+
+var imgMdRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*([^)\s]+)`)
+var altRe = regexp.MustCompile(`alt\s*=\s*["']([^"']*)["']`)
+
+// imagesOf lists the post's pictures: ![text](source) and <img alt src>.
+func imagesOf(body string) []image {
+	var out []image
+	for _, m := range imgMdRe.FindAllStringSubmatch(body, -1) {
+		out = append(out, image{strings.TrimSpace(m[1]), m[2]})
+	}
+	for _, m := range imgTagRe.FindAllString(body, -1) {
+		im := image{}
+		if a := altRe.FindStringSubmatch(m); a != nil {
+			im.text = strings.TrimSpace(a[1])
+		}
+		if s := srcRe.FindStringSubmatch(m); s != nil {
+			im.source = s[1]
+		}
+		out = append(out, im)
+	}
+	return out
+}
+
+// imageLines is rule 20: every picture has a text, and a file source exists
+// beside post.md.
+func imageLines(entryDir string, p post) []finding {
+	imgs := imagesOf(p.body)
+	if len(imgs) == 0 {
+		return []finding{{"ok", "images", "none"}}
+	}
+	var lack []string
+	for i, im := range imgs {
+		name := im.source
+		if name == "" {
+			name = fmt.Sprintf("picture %d", i+1)
+		}
+		if im.text == "" {
+			lack = append(lack, name+": describe the picture")
+		}
+		if im.source == "" {
+			lack = append(lack, "an <img> has no source")
+		} else if !web(im.source) {
+			if _, err := os.Stat(filepath.Join(entryDir, filepath.FromSlash(im.source))); err != nil {
+				lack = append(lack, name+" is not beside post.md")
+			}
+		}
+	}
+	if len(lack) > 0 {
+		return []finding{{"missing", "images", strings.Join(lack, "; ")}}
+	}
+	return []finding{{"ok", "images", fmt.Sprintf("%d pictures, each with a text", len(imgs))}}
+}
+
+var aiToolRe = regexp.MustCompile(`(?i)\b(chatgpt|gpt-?\d|claude|copilot|gemini|cursor|codex|deepseek|llama|mistral|qwen|openai|anthropic|ai|llm|language model)\b`)
+
+// aiLine is rule 21: AI help allowed, or not, or not found.
+func aiLine(rules map[string]any, p post) []finding {
+	tool := aiToolRe.FindString(p.body)
+	switch fact(rules, "ai_allowed") {
+	case "yes":
+		if tool != "" {
+			return []finding{{"ok", "ai", "AI help is allowed; the post names " + tool}}
+		}
+		return []finding{{"ok", "ai", "AI help is allowed; the post names no AI tool"}}
+	case "no":
+		if tool != "" {
+			return []finding{{"missing", "ai", "AI help is not allowed in this challenge"}}
+		}
+		return []finding{{"you must check", "ai", "only you can say that no AI help was used"}}
+	default:
+		return []finding{{"you must check", "ai", "not found — read the rules page about AI help"}}
+	}
+}
+
+// leak is one private finding: file, line and kind, never the thing itself.
+type leak struct {
+	file string
+	line int
+	kind string
+}
+
+// knownKeys are token shapes in common services.
+var knownKeys = []struct {
+	re   *regexp.Regexp
+	kind string
+}{
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "an access key"},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}`), "a token"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), "a token"},
+	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "a token"},
+	{regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`), "an API key"},
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`), "a token"},
+	{regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`), "a token"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "a token"},
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "a private key"},
+}
+
+var settingRe = regexp.MustCompile(`(?i)\b(secret|token|password|passwd|api[_ -]?key|access[_ -]?key)\b\s*[:=]\s*["']?([A-Za-z0-9_+/=-]{16,})`)
+var settingKind = map[string]string{"secret": "a secret", "token": "a token", "password": "a password", "passwd": "a password",
+	"apikey": "an API key", "api_key": "an API key", "api key": "an API key", "api-key": "an API key",
+	"accesskey": "an access key", "access_key": "an access key", "access key": "an access key", "access-key": "an access key"}
+
+// placeholder says whether a value is a stand-in, not a secret.
+func placeholder(v string) bool {
+	v = strings.ToLower(v)
+	return strings.Contains(v, "xxxx") || strings.HasPrefix(v, "your") || strings.HasPrefix(v, "example") ||
+		strings.HasPrefix(v, "<") || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "change") || strings.HasPrefix(v, "_")
+}
+
+// secretKind names the secret a line sets, or "".
+func secretKind(l string) string {
+	for _, k := range knownKeys {
+		if m := k.re.FindString(l); m != "" && !placeholder(m) {
+			return k.kind
+		}
+	}
+	for _, m := range settingRe.FindAllStringSubmatch(l, -1) {
+		if !placeholder(m[2]) {
+			return settingKind[strings.ToLower(m[1])]
+		}
+	}
+	return ""
+}
+
+var mailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+var exampleMailRe = regexp.MustCompile(`@example\.(com|org|net)$`)
+var attrRe = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*["'][^"']*["']`)
+var homePathRe = regexp.MustCompile(`(^|[^A-Za-z0-9])(/Users/[^/\s"'<>]+|/home/([^/\s"'<>]+)|[A-Za-z]:\\Users\\[^\\\s"'<>]+)`)
+var serviceAccounts = map[string]bool{"_apt": true, "postgres": true, "mysql": true, "mongodb": true, "redis": true, "nginx": true,
+	"www-data": true, "docker": true, "daemon": true, "nobody": true, "git": true, "runner": true, "bot": true, "service": true}
+var localRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9.-])(localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|[A-Za-z0-9-]+\.(local|internal|lan|home))\b`)
+
+// isText says a file is text: no NUL byte in its first 8 KB.
+func isText(b []byte) bool { return !bytes.Contains(b[:min(len(b), 8192)], []byte{0}) }
+
+// scanText finds private data in one text file, line by line.
+func scanText(name string, body []byte) []leak {
+	var out []leak
+	for i, l := range strings.Split(string(body), "\n") {
+		if kind := secretKind(l); kind != "" {
+			out = append(out, leak{name, i + 1, kind})
+		}
+		clean := mdLinkRe.ReplaceAllString(attrRe.ReplaceAllString(l, " "), "$1")
+		if m := mailRe.FindString(clean); m != "" && !exampleMailRe.MatchString(m) {
+			out = append(out, leak{name, i + 1, "an e-mail address"})
+		}
+		if m := homePathRe.FindStringSubmatch(l); m != nil && (!strings.HasPrefix(m[2], "/home/") || !serviceAccounts[m[3]]) {
+			out = append(out, leak{name, i + 1, "a home path"})
+		}
+		if localRe.MatchString(l) {
+			out = append(out, leak{name, i + 1, "a local network address"})
+		}
+	}
+	return out
+}
+
+var secretFileRe = regexp.MustCompile(`^\.env(\.[^/]*)?$|\.(pem|key|p12)$|^id_(rsa|ed25519|ecdsa)|^\.netrc$`)
+var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "build": true}
+
+// privateLines is rule 19: post.md and every text file under code, free of
+// secrets, addresses, home paths and secret files.
+func privateLines(entryDir string, p post) []finding {
+	leaks := scanText("post.md", []byte(p.raw))
+	files := 1
+	codeDir := filepath.Join(entryDir, "code")
+	_ = filepath.WalkDir(codeDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(entryDir, path)
+		if d.IsDir() {
+			if skipDirs[d.Name()] && path != codeDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		if secretFileRe.MatchString(name) && !strings.HasSuffix(name, ".example") && !strings.HasSuffix(name, ".sample") && !strings.HasSuffix(name, ".template") {
+			leaks = append(leaks, leak{filepath.ToSlash(rel), 0, "a secret file"})
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || !isText(b) {
+			return nil
+		}
+		files++
+		leaks = append(leaks, scanText(filepath.ToSlash(rel), b)...)
+		return nil
+	})
+	if len(leaks) == 0 {
+		return []finding{{"ok", "private", fmt.Sprintf("nothing found in %d files", files)}}
+	}
+	var parts []string
+	for i, l := range leaks {
+		if i == 3 {
+			break
+		}
+		if l.line == 0 {
+			parts = append(parts, l.file+" — "+l.kind)
+		} else {
+			parts = append(parts, fmt.Sprintf("%s:%d — %s", l.file, l.line, l.kind))
+		}
+	}
+	text := strings.Join(parts, "; ")
+	if len(leaks) > 3 {
+		text += fmt.Sprintf(" (%d findings)", len(leaks))
+	}
+	return []finding{{"missing", "private", text + " — remove it before the post or the repository is public"}}
+}
+
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
@@ -865,12 +1150,18 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 		fs = append(fs, tagLines(chosen, p)...)
 		fs = append(fs, sectionLines(chosen, p)...)
 		fs = append(fs, oneEntryLine(rules, chosen, entryDir)...)
+	}
+	fs = append(fs, templateLine(p)...)
+	fs = append(fs, linkLines(p, online == "1")...)
+	if chosen != nil {
 		fs = append(fs, codeLines(rules, chosen, p, entryDir, online == "1")...)
 		fs = append(fs, demoLine(chosen, p)...)
 	}
 	fs = append(fs, priorLines(rules, p)...)
-	fs = append(fs, templateLine(p)...)
-	fs = append(fs, linkLines(p, online == "1")...)
+	fs = append(fs, languageLines(rules, p)...)
+	fs = append(fs, privateLines(entryDir, p)...)
+	fs = append(fs, imageLines(entryDir, p)...)
+	fs = append(fs, aiLine(rules, p)...)
 	fs = append(fs, personLines(rules)...)
 	return finish(firstLine(rules, clock), fs)
 }
