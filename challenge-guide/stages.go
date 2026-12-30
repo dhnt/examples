@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // FileSHA256 returns the lowercase hex SHA-256 digest of path.
@@ -40,29 +41,41 @@ func gitBinary() string {
 	return ""
 }
 
+func resolveRepoDir(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return dir
+}
+
 // InspectGitRepo returns (earliestCommitRFC3339, headCommitHash, isGitRepo, error).
 func InspectGitRepo(dir string) (string, string, bool, error) {
-	if strings.TrimSpace(dir) == "" {
+	resolved := resolveRepoDir(dir)
+	if resolved == "" {
 		return "", "", false, nil
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(resolved, ".git")); err != nil {
 		return "", "", false, nil
 	}
 	gitBin := gitBinary()
 	if gitBin == "" {
 		return "", "", true, nil
 	}
-	headCmd := exec.Command(gitBin, "-C", dir, "rev-parse", "HEAD")
+	headCmd := exec.Command(gitBin, "-C", resolved, "rev-parse", "HEAD")
 	headOut, err := headCmd.Output()
 	if err != nil {
-		return "", "", true, fmt.Errorf("git repository %q has no commits yet; make the initial commit inside the entry period first", dir)
+		return "", "", true, fmt.Errorf("git repository %q has no commits yet; make the initial commit inside the entry period first", resolved)
 	}
 	head := strings.TrimSpace(string(headOut))
 
-	firstCmd := exec.Command(gitBin, "-C", dir, "log", "--reverse", "--format=%cI")
+	firstCmd := exec.Command(gitBin, "-C", resolved, "log", "--reverse", "--format=%cI")
 	firstOut, err := firstCmd.Output()
 	if err != nil {
-		return "", head, true, fmt.Errorf("cannot read commit dates in %q: %w", dir, err)
+		return "", head, true, fmt.Errorf("cannot read commit dates in %q: %w", resolved, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(firstOut)), "\n")
 	earliest := ""
@@ -72,18 +85,38 @@ func InspectGitRepo(dir string) (string, string, bool, error) {
 	return earliest, head, true, nil
 }
 
+// IsGitRepoDirty checks `git status --porcelain` on dir (following symlinks).
+func IsGitRepoDirty(dir string) (isGit bool, dirty bool, err error) {
+	resolved := resolveRepoDir(dir)
+	if resolved == "" {
+		return false, false, nil
+	}
+	if _, serr := os.Stat(filepath.Join(resolved, ".git")); serr != nil {
+		return false, false, nil
+	}
+	gitBin := gitBinary()
+	if gitBin == "" {
+		return true, false, nil
+	}
+	out, gerr := exec.Command(gitBin, "-C", resolved, "status", "--porcelain").Output()
+	if gerr != nil {
+		return true, true, fmt.Errorf("cannot inspect git status in %q: %w", resolved, gerr)
+	}
+	return true, strings.TrimSpace(string(out)) != "", nil
+}
+
 var (
 	reHomePath = regexp.MustCompile(`(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)`)
 	reEmail    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})`)
-	reToken    = regexp.MustCompile(`(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
-	reSecretKV = regexp.MustCompile(`(?i)\b(?:secret|token|password|api[_-]?key)\b\s*[:=]\s*["']?([A-Za-z0-9/+_\-=]{16,})`)
+	reToken    = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|xox[baprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
+	reSecretKV = regexp.MustCompile(`(?i)\b(?:secret|token|password|passwd|api[_ -]?key|access[_ -]?key)\b\s*[:=]\s*["']?([A-Za-z0-9/+_\-=]{16,})`)
 )
 
 func isSecretFileName(base string) bool {
 	low := strings.ToLower(base)
 	switch {
 	case low == ".env" || strings.HasPrefix(low, ".env."):
-		return low != ".env.example" && low != ".env.sample"
+		return low != ".env.example" && low != ".env.sample" && low != ".env.template"
 	case low == ".netrc" || strings.HasPrefix(low, "id_rsa") || strings.HasPrefix(low, "id_ed25519"):
 		return !strings.HasSuffix(low, ".pub")
 	case strings.HasSuffix(low, ".pem") || strings.HasSuffix(low, ".key") || strings.HasSuffix(low, ".p12"):
@@ -119,6 +152,9 @@ func ScanPrivateFindings(root string) ([]string, error) {
 			}
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			rel = name
@@ -137,7 +173,7 @@ func ScanPrivateFindings(root string) ([]string, error) {
 			return nil
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
-			return nil // skip binary files
+			return nil
 		}
 		lines := strings.Split(string(data), "\n")
 		for idx, line := range lines {
@@ -167,6 +203,332 @@ func ScanPrivateFindings(root string) ([]string, error) {
 		return nil
 	})
 	return findings, err
+}
+
+// ScanEntryPrivateFindings scans entryDir (including post.md) and also scans entry/code
+// when entry/code is a symlink or when repoDir is separate.
+func ScanEntryPrivateFindings(entryDir, repoDir string) ([]string, error) {
+	findings, err := ScanPrivateFindings(entryDir)
+	if err != nil {
+		return findings, err
+	}
+	codePath := filepath.Join(entryDir, "code")
+	extraCodeDir := ""
+	if fi, lerr := os.Lstat(codePath); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			extraCodeDir = resolveRepoDir(codePath)
+		}
+	} else if strings.TrimSpace(repoDir) != "" {
+		extraCodeDir = resolveRepoDir(repoDir)
+	}
+	if extraCodeDir != "" {
+		if info, serr := os.Stat(extraCodeDir); serr == nil && info.IsDir() {
+			sub, subErr := ScanPrivateFindings(extraCodeDir)
+			if subErr != nil {
+				return findings, subErr
+			}
+			for _, f := range sub {
+				findings = append(findings, "code/"+f)
+			}
+		}
+	}
+	return findings, nil
+}
+
+// ComputeEntryTreeSHA256 computes a deterministic SHA-256 over all files in entryDir and code/repoDir.
+func ComputeEntryTreeSHA256(entryDir, repoDir string) (string, error) {
+	type item struct {
+		rel string
+		sum string
+	}
+	var items []item
+	collect := func(root, prefix string) error {
+		return filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case ".git", "node_modules", "vendor", "build", ".cache":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				rel = d.Name()
+			}
+			sum, err := FileSHA256(path)
+			if err != nil {
+				return err
+			}
+			items = append(items, item{rel: prefix + filepath.ToSlash(rel), sum: sum})
+			return nil
+		})
+	}
+	if err := collect(entryDir, ""); err != nil {
+		return "", err
+	}
+	codePath := filepath.Join(entryDir, "code")
+	extraCodeDir := ""
+	if fi, lerr := os.Lstat(codePath); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			extraCodeDir = resolveRepoDir(codePath)
+		}
+	} else if strings.TrimSpace(repoDir) != "" {
+		extraCodeDir = resolveRepoDir(repoDir)
+	}
+	if extraCodeDir != "" {
+		if info, serr := os.Stat(extraCodeDir); serr == nil && info.IsDir() {
+			if err := collect(extraCodeDir, "code/"); err != nil {
+				return "", err
+			}
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].rel < items[j].rel })
+	h := sha256.New()
+	for _, it := range items {
+		h.Write([]byte(it.rel + "=" + it.sum + "\n"))
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+var (
+	rePostHeading = regexp.MustCompile(`^(#{2,6})\s+(.*?)\s*#*\s*$`)
+	reHTMLComment = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
+	rePostImage   = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
+)
+
+func foldHeading(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// CheckRequiredPostSections verifies that post.md contains every required `##` heading
+// for the chosen prompt with non-empty non-comment content, and no leftover HTML comments.
+func CheckRequiredPostSections(rules *RulesDoc, promptID string, postPath string) ([]string, error) {
+	raw, err := os.ReadFile(postPath)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	body := text
+	frontPrompt := ""
+	if strings.HasPrefix(text, "---\n") {
+		rest := text[4:]
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			for _, fl := range strings.Split(rest[:end], "\n") {
+				k, v, ok := strings.Cut(fl, ":")
+				if ok && strings.TrimSpace(k) == "prompt" {
+					frontPrompt = strings.Trim(strings.TrimSpace(v), `"'`)
+				}
+			}
+			body = strings.TrimSpace(rest[end+4:])
+		}
+	}
+	pid := strings.TrimSpace(promptID)
+	if pid == "" {
+		pid = frontPrompt
+	}
+	prompt, ok := rules.FindPrompt(pid)
+	if !ok && len(rules.Prompts) == 1 {
+		prompt = &rules.Prompts[0]
+		ok = true
+	}
+	if !ok {
+		return []string{"post.md does not name a valid prompt from rules.json"}, nil
+	}
+
+	type sec struct {
+		name string
+		body string
+	}
+	var secs []sec
+	cur := sec{}
+	fenced := false
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fenced = !fenced
+		}
+		if m := rePostHeading.FindStringSubmatch(line); m != nil && !fenced {
+			secs = append(secs, cur)
+			cur = sec{name: m[2]}
+			continue
+		}
+		cur.body += line + "\n"
+	}
+	secs = append(secs, cur)
+
+	findSec := func(want string) *sec {
+		fw := foldHeading(want)
+		for i := range secs {
+			if foldHeading(secs[i].name) == fw {
+				return &secs[i]
+			}
+		}
+		return nil
+	}
+	hasBody := func(s string) bool {
+		clean := reHTMLComment.ReplaceAllString(s, "")
+		return rePostImage.MatchString(clean) || strings.TrimSpace(clean) != ""
+	}
+
+	var problems []string
+	for _, req := range prompt.RequiredSections {
+		s := findSec(req)
+		if s == nil {
+			problems = append(problems, "add ## "+req)
+		} else if !hasBody(s.body) {
+			problems = append(problems, "write under ## "+req)
+		}
+	}
+	for _, opt := range prompt.OptionalSections {
+		if s := findSec(opt); s != nil && !hasBody(s.body) {
+			problems = append(problems, "write under ## "+opt+" or remove it")
+		}
+	}
+	if strings.Contains(body, "<!--") {
+		problems = append(problems, "remove HTML template comment from post.md")
+	}
+	return problems, nil
+}
+
+// ExtractValidatorRuleName parses the check name after "ok", "missing", or "you must check".
+func ExtractValidatorRuleName(afterPrefix string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(afterPrefix), ":"))
+	if head, _, ok := strings.Cut(s, ":"); ok {
+		if sep := strings.Index(head, " — "); sep >= 0 {
+			head = head[:sep]
+		}
+		return strings.ToLower(strings.TrimSpace(head))
+	}
+	if head, _, ok := strings.Cut(s, " — "); ok {
+		return strings.ToLower(strings.TrimSpace(head))
+	}
+	return strings.ToLower(s)
+}
+
+type BrainstormCardView struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	Name string `json:"name"`
+	Vote any    `json:"votes"`
+}
+
+func CardVoteCount(v any) int {
+	switch val := v.(type) {
+	case float64:
+		return int(val)
+	case int:
+		return val
+	case map[string]any:
+		n := 0
+		for _, ok := range val {
+			if b, isBool := ok.(bool); isBool && b {
+				n++
+			}
+		}
+		return n
+	default:
+		return 0
+	}
+}
+
+func SplitBrainstormIdeaText(raw string) (title, summary string) {
+	clean := CleanText(raw)
+	summary = clean
+	for _, sep := range []string{" — ", " - ", ": "} {
+		if head, _, ok := strings.Cut(clean, sep); ok && strings.TrimSpace(head) != "" {
+			title = StripMarkupChars(head)
+			break
+		}
+	}
+	if title == "" {
+		title = StripMarkupChars(clean)
+		if len(title) > 72 {
+			title = strings.TrimSpace(title[:72])
+		}
+	}
+	if title == "" {
+		title = "Team Brainstorm Choice"
+	}
+	return title, summary
+}
+
+// MissingValidatorContractChecks verifies that every check name listed in the validator
+// contract ran and produced an `ok` line (or `you must check` where the contract specifies person review).
+func MissingValidatorContractChecks(rules *RulesDoc, promptID string, okNames, checkNames, missingNames map[string]bool) []string {
+	prompt, ok := rules.FindPrompt(promptID)
+	if !ok && len(rules.Prompts) == 1 {
+		prompt = &rules.Prompts[0]
+	}
+
+	var missing []string
+	requireOK := func(name string) {
+		if missingNames[name] || okNames[name] {
+			return
+		}
+		missing = append(missing, fmt.Sprintf("missing %s: validator did not report ok for check %q", name, name))
+	}
+	requireOKOrCheck := func(name string) {
+		if missingNames[name] || okNames[name] || checkNames[name] {
+			return
+		}
+		missing = append(missing, fmt.Sprintf("missing %s: validator did not report check %q", name, name))
+	}
+
+	if rules.Ends != "" && rules.Ends != "not found" {
+		requireOK("date")
+	} else {
+		requireOKOrCheck("date")
+	}
+	requireOK("prompt")
+	requireOK("tags")
+	requireOK("sections")
+	requireOK("template")
+	requireOK("one entry per prompt")
+	requireOKOrCheck("links")
+	if prompt != nil {
+		if sliceContains(prompt.Needs, "public_code") {
+			requireOK("code")
+		}
+		if sliceContains(prompt.Needs, "demo") {
+			requireOK("demo")
+		}
+	}
+	if rules.CreditPriorWork {
+		requireOK("prior work")
+	}
+	lang := strings.ToLower(strings.TrimSpace(rules.Language))
+	if lang == "en" || lang == "english" {
+		requireOK("language")
+	} else if lang != "" && lang != "not found" {
+		requireOKOrCheck("language")
+	}
+	requireOK("private")
+	requireOK("images")
+	if rules.AIAllowed == "yes" {
+		requireOK("ai")
+	} else {
+		requireOKOrCheck("ai")
+	}
+	requireOKOrCheck("age")
+	if rules.Team == "yes" {
+		requireOK("team")
+	} else {
+		requireOKOrCheck("team")
+	}
+	requireOKOrCheck("own work")
+	requireOKOrCheck("terms")
+	return missing
 }
 
 // CheckPublicHTTPS validates a public https:// URL (not localhost or loopback/LAN).
@@ -280,9 +642,9 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 			break
 		}
 	}
-	title := CleanText(titleOverride)
+	title := StripMarkupChars(titleOverride)
 	if title == "" && idea != nil {
-		title = idea.Title
+		title = StripMarkupChars(idea.Title)
 	}
 	if title == "" {
 		title = fmt.Sprintf("%s — %s", rules.Name, prompt.Title)
@@ -313,7 +675,7 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" {
 			demoLine = fmt.Sprintf("![Screenshot showing %s in action](%s)", title, base)
 		} else {
-			demoLine = fmt.Sprintf("Recorded demo file prepared locally (`%s`); upload and paste the public video link before running `validate --online`.", base)
+			demoLine = fmt.Sprintf("Recorded demo file prepared locally (`%s`); upload and paste the public video link before running `challenge-guide validate`.", base)
 		}
 	}
 	codeLine := "Public repository: https://github.com/example-org/example-repo"
@@ -381,47 +743,14 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 	return b.String(), nil
 }
 
-// TallyRound computes vote totals across candidates in round and either selects a unique winner or returns the tied top candidates.
-func TallyRound(r *VoteRound) (winner string, tied []string) {
-	tally := make(map[string]int, len(r.Candidates))
-	for _, c := range r.Candidates {
-		tally[c] = 0
-	}
-	for _, picks := range r.Votes {
-		seen := map[string]bool{}
-		for _, id := range picks {
-			if !seen[id] {
-				if _, ok := tally[id]; ok {
-					tally[id]++
-				}
-				seen[id] = true
-			}
+func entryCodeDir(st *StateDoc) string {
+	if st.EntryDir != "" {
+		codeDir := filepath.Join(st.EntryDir, "code")
+		if _, serr := os.Lstat(codeDir); serr == nil {
+			return codeDir
 		}
 	}
-	r.Tally = tally
-	maxVotes := -1
-	for _, c := range r.Candidates {
-		if tally[c] > maxVotes {
-			maxVotes = tally[c]
-		}
-	}
-	if maxVotes <= 0 {
-		return "", append([]string(nil), r.Candidates...)
-	}
-	for _, c := range r.Candidates {
-		if tally[c] == maxVotes {
-			tied = append(tied, c)
-		}
-	}
-	sort.Strings(tied)
-	if len(tied) == 1 {
-		r.WinnerID = tied[0]
-		r.Tied = nil
-		return tied[0], nil
-	}
-	r.WinnerID = ""
-	r.Tied = tied
-	return "", tied
+	return st.Build.RepoDir
 }
 
 // CurrentEntryHashes computes the live post.md SHA-256 and code git HEAD commit for version-bound validation checks.
@@ -434,10 +763,7 @@ func CurrentEntryHashes(st *StateDoc) (postHash string, codeCommit string, err e
 	if err != nil {
 		return "", "", fmt.Errorf("cannot read %q (%v); run `challenge-guide write init --entry-dir %s`", postPath, err, st.EntryDir)
 	}
-	codeDir := filepath.Join(st.EntryDir, "code")
-	if _, serr := os.Stat(codeDir); serr != nil && st.Build.RepoDir != "" {
-		codeDir = st.Build.RepoDir
-	}
+	codeDir := entryCodeDir(st)
 	if _, head, isGit, gerr := InspectGitRepo(codeDir); isGit {
 		if gerr != nil {
 			return postHash, "", gerr
@@ -449,27 +775,41 @@ func CurrentEntryHashes(st *StateDoc) (postHash string, codeCommit string, err e
 	return postHash, codeCommit, nil
 }
 
+// ValidationStaleReasons returns every reason the recorded validation is out of date against disk/git state.
+func ValidationStaleReasons(st *StateDoc) []string {
+	var reasons []string
+	postHash, codeCommit, err := CurrentEntryHashes(st)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	if st.Validation.PostSHA256 == "" || postHash != st.Validation.PostSHA256 {
+		reasons = append(reasons, "post.md changed after validation (`out of date`); re-run `challenge-guide validate`")
+	}
+	if st.Validation.CodeCommit != "" && codeCommit != "" && codeCommit != st.Validation.CodeCommit {
+		reasons = append(reasons, "repository commit changed after validation (`out of date`); re-run `challenge-guide validate`")
+	}
+	codeDir := entryCodeDir(st)
+	if isGit, dirty, derr := IsGitRepoDirty(codeDir); isGit && (derr != nil || dirty) {
+		reasons = append(reasons, "repository working tree has uncommitted changes (`git status --porcelain`, `out of date`); clean or commit them and re-run `challenge-guide validate`")
+	}
+	if st.Validation.EntryTreeSHA256 != "" {
+		if treeHash, terr := ComputeEntryTreeSHA256(st.EntryDir, st.Build.RepoDir); terr == nil && treeHash != st.Validation.EntryTreeSHA256 {
+			reasons = append(reasons, "entry folder changed after validation (`out of date`); re-run `challenge-guide validate`")
+		}
+	}
+	return reasons
+}
+
 // SubmitGateStatus evaluates whether Stage 8 (Submit) is unlocked right now.
-// It returns (unlocked, reasonsWhyLocked).
 func SubmitGateStatus(st *StateDoc) (bool, []string) {
 	var reasons []string
 	if !st.Validation.Passed {
 		reasons = append(reasons, "validator has not passed (`challenge-guide validate` must exit 0 with zero `missing` checks)")
 	} else {
-		postHash, codeCommit, err := CurrentEntryHashes(st)
-		if err != nil {
-			reasons = append(reasons, err.Error())
-		} else {
-			if st.Validation.PostSHA256 == "" || postHash != st.Validation.PostSHA256 {
-				reasons = append(reasons, "post.md changed after validation (`out of date`); re-run `challenge-guide validate`")
-			}
-			if st.Validation.CodeCommit != "" && codeCommit != "" && codeCommit != st.Validation.CodeCommit {
-				reasons = append(reasons, "repository commit changed after validation (`out of date`); re-run `challenge-guide validate`")
-			}
-		}
+		reasons = append(reasons, ValidationStaleReasons(st)...)
 	}
 	if !st.Validation.PersonConfirmed {
-		reasons = append(reasons, "person-only checks (`you must check`: age, team rule, own work inside entry window, and accepting official rules) are not yet confirmed; run `challenge-guide confirm-person` after reviewing them")
+		reasons = append(reasons, "person-only checks (`you must check`: age, team rule, own work inside entry window, and accepting official rules) are not yet confirmed; run `challenge-guide confirm-person` on a TTY after reviewing them")
 	}
 	return len(reasons) == 0, reasons
 }

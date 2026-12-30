@@ -17,15 +17,16 @@ bashy challenge-guide next
 ```
 
 - **Nine fixed stages (`stages.md`):**
-  1. `rules` — read `rules.json` (`challenge-rules-1`), check 30-day freshness and deadline, auto-select `alone` when teams are barred, confirm person eligibility (`rules confirm`).
-  2. `idea` — `alone`: up to 3 scored pitches, person picks one (`idea propose`, `idea choose`); `team`: private ideas, simultaneous reveal, 3-vote rounds with automatic tie runoff (`idea reveal`, `idea vote`, `idea close-vote`, `idea confirm`), backed by `brainstorm` and `whiteboard`.
+  1. `rules` — read `rules.json` (`challenge-rules-1`), check 30-day freshness and deadline, auto-select `alone` when teams are barred; person confirms eligibility (`rules confirm`).
+  2. `idea` — `alone`: up to 3 scored pitches, person picks one (`idea propose`, `idea choose --idea ID`); `team`: start `brainstorm` (`team-setup --start-brainstorm`), teammates write privately, reveal, and vote by link in `brainstorm`, then record the closed result (`idea choose --session ID`).
   3. `plan` — own ready date before the official close, fallback cuts, team roles, and `remind.bsh` / `.ics` calendar reminders (`plan set`).
   4. `build` — verify `LICENSE`, `README.md`, first commit inside `starts..ends`, fresh-clone check, prior-work credits, and secret/privacy scan (`build check`).
   5. `demo` — person approves rough draft first (`--rough-approved`), uses `film`, `video`, `demo-queue`, or `founder-bootcamp` `deck`/`demo` (`demo set`).
   6. `write` — scaffold `entry/post.md` from `rules.json` without HTML comment leftovers (`write init`); person edits prose in own voice (`write done`).
-  7. `validate` — run `validate.bsh` against `rules.json` and `entry/`, binding the result to `post.md` SHA-256 and git `HEAD` (`validate`, `confirm-person`).
-  8. `submit` — **never offered before validation passes and person checks are confirmed**; stops before Submit so only the person signs in, accepts terms, and publishes, then records the link (`record-submitted`).
+  7. `validate` — run `validate.bsh` plus guide privacy, required `##` heading, contract-coverage, and clean-worktree checks (`validate`); the person then reads the `you must check` items and types `yes` on a TTY (`confirm-person`).
+  8. `submit` — **never offered before validation passes and person checks are confirmed**; stops before Submit so only the person signs in, fills in the form, accepts terms, and publishes, then records the link (`record-submitted`).
   9. `look back` — record lessons, guide repairs, and a `kb` note while keeping the winners-day reminder (`look-back`).
+- **Person-only decisions (the agent must NEVER run `confirm-person` or publish):** `rules confirm`, `idea choose`, `--rough-approved` on `demo set`, and `confirm-person` belong to the person. Never run `confirm-person` as an agent; ask the person to run it in their own terminal and type `yes`.
 - **Existing examples started, never copied:** `challenge-guide tools`, `team-setup`, `team-backup`, and `launch TOOL [ARGS...]` run `challenge-finder`, `brainstorm`, `whiteboard`, `film`, `video`, `demo-queue`, `founder-bootcamp`, `remind`, and `validate` in place.
 ~~~
 

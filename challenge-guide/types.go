@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,14 @@ import (
 const (
 	RulesSchema = "challenge-rules-1"
 	StateSchema = "challenge-guide-state-1"
+
+	forbiddenRuleTitleChars   = "[]()<>!`*"
+	forbiddenRuleSectionChars = "[]()<>!`*#"
+)
+
+var (
+	reValidPromptID = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	reValidTag      = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 
 // Stages lists the nine fixed stages of stages.md in execution order.
@@ -144,16 +153,6 @@ type IdeaItem struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
-type VoteRound struct {
-	Round      int                 `json:"round"`
-	Candidates []string            `json:"candidates"`
-	Votes      map[string][]string `json:"votes"`
-	Tally      map[string]int      `json:"tally,omitempty"`
-	WinnerID   string              `json:"winner_id,omitempty"`
-	Tied       []string            `json:"tied,omitempty"`
-	Closed     bool                `json:"closed"`
-}
-
 type PlanState struct {
 	ReadyOn     string            `json:"ready_on"`
 	FallbackCut string            `json:"fallback_cut,omitempty"`
@@ -189,6 +188,7 @@ type ValidationState struct {
 	PersonChecks    []string `json:"person_checks,omitempty"`
 	MissingLines    []string `json:"missing_lines,omitempty"`
 	PostSHA256      string   `json:"post_sha256,omitempty"`
+	EntryTreeSHA256 string   `json:"entry_tree_sha256,omitempty"`
 	CodeCommit      string   `json:"code_commit,omitempty"`
 	PersonConfirmed bool     `json:"person_confirmed"`
 }
@@ -231,9 +231,6 @@ type StateDoc struct {
 	PromptID             string          `json:"prompt_id,omitempty"`
 	PrizeCategory        string          `json:"prize_category,omitempty"`
 	Ideas                []IdeaItem      `json:"ideas,omitempty"`
-	IdeasRevealed        bool            `json:"ideas_revealed,omitempty"`
-	VoteRounds           []VoteRound     `json:"vote_rounds,omitempty"`
-	PendingWinnerID      string          `json:"pending_winner_id,omitempty"`
 	ChosenIdeaID         string          `json:"chosen_idea_id,omitempty"`
 	BrainstormSession    string          `json:"brainstorm_session,omitempty"`
 	Plan                 PlanState       `json:"plan,omitempty"`
@@ -257,7 +254,6 @@ func CleanText(s string) string {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == 0x1b {
-			// Skip simple CSI ANSI escape sequences if present.
 			if i+1 < len(s) && s[i+1] == '[' {
 				i += 2
 				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
@@ -287,6 +283,18 @@ func CleanText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// StripMarkupChars removes markdown/HTML special characters from untrusted brainstorm card titles.
+func StripMarkupChars(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(forbiddenRuleSectionChars, s[i]) >= 0 {
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return CleanText(b.String())
+}
+
 func sanitizeSlice(in []string) []string {
 	if len(in) == 0 {
 		return nil
@@ -299,6 +307,35 @@ func sanitizeSlice(in []string) []string {
 		}
 	}
 	return out
+}
+
+func validateRuleText(path, field, raw, forbidden string) (string, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", fmt.Errorf("rules file %q %s must not contain newlines", path, field)
+	}
+	clean := CleanText(raw)
+	if clean == "" {
+		return "", fmt.Errorf("rules file %q %s must not be empty", path, field)
+	}
+	if strings.ContainsAny(clean, forbidden) {
+		return "", fmt.Errorf("rules file %q %s (%q) contains disallowed markup characters (%s)", path, field, clean, forbidden)
+	}
+	return clean, nil
+}
+
+func validateSectionSlice(path, field string, rawList []string) ([]string, error) {
+	if len(rawList) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(rawList))
+	for idx, raw := range rawList {
+		clean, err := validateRuleText(path, fmt.Sprintf("%s[%d]", field, idx), raw, forbiddenRuleSectionChars)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, clean)
+	}
+	return out, nil
 }
 
 type finderRulesDoc struct {
@@ -316,12 +353,12 @@ type finderRulesDoc struct {
 		WinnersAnnounced string `json:"winners_announced"`
 	} `json:"dates"`
 	Eligibility struct {
-		TeamAllowed          bool   `json:"team_allowed"`
-		MinAgeYears          int    `json:"min_age_years"`
-		LanguageForPrizes    string `json:"language_for_prizes"`
-		AIHelpAllowed        bool   `json:"ai_help_allowed"`
-		MaxEntriesPerPrompt  int    `json:"max_entries_per_prompt"`
-		PriorWorkRule        string `json:"prior_work_rule"`
+		TeamAllowed         bool   `json:"team_allowed"`
+		MinAgeYears         int    `json:"min_age_years"`
+		LanguageForPrizes   string `json:"language_for_prizes"`
+		AIHelpAllowed       bool   `json:"ai_help_allowed"`
+		MaxEntriesPerPrompt int    `json:"max_entries_per_prompt"`
+		PriorWorkRule       string `json:"prior_work_rule"`
 	} `json:"eligibility"`
 	Prompts []struct {
 		ID                 string   `json:"id"`
@@ -436,10 +473,34 @@ func LoadRules(path string) (*RulesDoc, error) {
 	if doc.Schema != RulesSchema {
 		return nil, fmt.Errorf("rules file %q has schema %q, want %q; convert it to challenge-rules-1 format", path, CleanText(doc.Schema), RulesSchema)
 	}
-	doc.Name = CleanText(doc.Name)
+	cleanName, err := validateRuleText(path, "\"name\"", doc.Name, forbiddenRuleTitleChars)
+	if err != nil {
+		return nil, err
+	}
+	doc.Name = cleanName
 	doc.Site = CleanText(doc.Site)
-	doc.URL = CleanText(doc.URL)
-	doc.RulesURLs = sanitizeSlice(doc.RulesURLs)
+	doc.URL = strings.TrimSpace(doc.URL)
+	if strings.ContainsAny(doc.URL, " \t\r\n") {
+		return nil, fmt.Errorf("rules file %q \"url\" must not contain whitespace", path)
+	}
+	if err := CheckPublicHTTPS(doc.URL); err != nil {
+		return nil, fmt.Errorf("rules file %q \"url\" is invalid: %w", path, err)
+	}
+	cleanRulesURLs := make([]string, 0, len(doc.RulesURLs))
+	for idx, ru := range doc.RulesURLs {
+		ru = strings.TrimSpace(ru)
+		if ru == "" {
+			continue
+		}
+		if strings.ContainsAny(ru, " \t\r\n") {
+			return nil, fmt.Errorf("rules file %q rules_urls[%d] must not contain whitespace", path, idx)
+		}
+		if err := CheckPublicHTTPS(ru); err != nil {
+			return nil, fmt.Errorf("rules file %q rules_urls[%d] is invalid: %w", path, idx, err)
+		}
+		cleanRulesURLs = append(cleanRulesURLs, ru)
+	}
+	doc.RulesURLs = cleanRulesURLs
 	doc.ReadOn = CleanText(doc.ReadOn)
 	doc.Starts = CleanText(doc.Starts)
 	doc.Ends = CleanText(doc.Ends)
@@ -448,24 +509,47 @@ func LoadRules(path string) (*RulesDoc, error) {
 	doc.AIAllowed = strings.ToLower(CleanText(doc.AIAllowed))
 	doc.Language = CleanText(doc.Language)
 	doc.Notes = sanitizeSlice(doc.Notes)
-	if doc.Name == "" {
-		return nil, fmt.Errorf("rules file %q has an empty challenge name; fill \"name\" from the challenge page", path)
-	}
 	if len(doc.Prompts) == 0 {
 		return nil, fmt.Errorf("rules file %q has no prompts; add at least one entry in \"prompts\"", path)
 	}
 	for i := range doc.Prompts {
 		p := &doc.Prompts[i]
-		p.ID = CleanText(p.ID)
-		p.Title = CleanText(p.Title)
-		p.Tags = sanitizeSlice(p.Tags)
-		p.RequiredSections = sanitizeSlice(p.RequiredSections)
-		p.OptionalSections = sanitizeSlice(p.OptionalSections)
+		if strings.ContainsAny(p.ID, "\r\n") {
+			return nil, fmt.Errorf("rules file %q prompt #%d \"id\" must not contain newlines", path, i+1)
+		}
+		p.ID = strings.TrimSpace(p.ID)
+		if !reValidPromptID.MatchString(p.ID) {
+			return nil, fmt.Errorf("rules file %q prompt #%d \"id\" (%q) must match [A-Za-z0-9_-]+", path, i+1, CleanText(p.ID))
+		}
+		cleanTitle, err := validateRuleText(path, fmt.Sprintf("prompts[%d].title", i), p.Title, forbiddenRuleTitleChars)
+		if err != nil {
+			return nil, err
+		}
+		p.Title = cleanTitle
+		cleanTags := make([]string, 0, len(p.Tags))
+		for tidx, rawTag := range p.Tags {
+			if strings.ContainsAny(rawTag, "\r\n") {
+				return nil, fmt.Errorf("rules file %q prompts[%d].tags[%d] must not contain newlines", path, i, tidx)
+			}
+			t := strings.TrimSpace(rawTag)
+			if !reValidTag.MatchString(t) {
+				return nil, fmt.Errorf("rules file %q prompts[%d].tags[%d] (%q) must match [a-z0-9]+", path, i, tidx, CleanText(rawTag))
+			}
+			cleanTags = append(cleanTags, t)
+		}
+		p.Tags = cleanTags
+		reqSec, err := validateSectionSlice(path, fmt.Sprintf("prompts[%d].required_sections", i), p.RequiredSections)
+		if err != nil {
+			return nil, err
+		}
+		p.RequiredSections = reqSec
+		optSec, err := validateSectionSlice(path, fmt.Sprintf("prompts[%d].optional_sections", i), p.OptionalSections)
+		if err != nil {
+			return nil, err
+		}
+		p.OptionalSections = optSec
 		p.Needs = sanitizeSlice(p.Needs)
 		p.Judging = sanitizeSlice(p.Judging)
-		if p.ID == "" || p.Title == "" {
-			return nil, fmt.Errorf("rules file %q prompt #%d must have both \"id\" and \"title\"", path, i+1)
-		}
 	}
 	for i := range doc.Prizes {
 		doc.Prizes[i].What = CleanText(doc.Prizes[i].What)
@@ -562,7 +646,7 @@ func LoadState(path string) (*StateDoc, map[string]any, error) {
 	}
 	var extra map[string]any
 	if err := json.Unmarshal(raw, &extra); err != nil {
-		return nil, nil, fmt.Errorf("state file %q is not valid JSON (%v); repair it or re-run `challenge-guide init`", path, err)
+		return nil, nil, fmt.Errorf("state file %q is not valid JSON (%v); repair it or re-run `challenge-guide init --restart`", path, err)
 	}
 	var st StateDoc
 	if err := json.Unmarshal(raw, &st); err != nil {
@@ -590,7 +674,6 @@ func SaveState(path string, st *StateDoc, extra map[string]any) error {
 	if st.Sent == nil {
 		st.Sent = []string{}
 	}
-	// Preserve any reminders added to extra["sent"] by remind.bsh if extra had more items.
 	if extra != nil {
 		if rawSent, ok := extra["sent"].([]any); ok {
 			seen := map[string]bool{}

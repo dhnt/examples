@@ -63,7 +63,7 @@ var siblingCatalog = []ToolSpec{
 		Stages:      []string{"idea"},
 		Modes:       []string{"team"},
 		Description: "Private idea writing, simultaneous reveal, and 3-vote sessions on a LAN.",
-		LimitNote:   "Browser voting suits a cooperating group, not a formal election; run `brainstorm backup` after each session.",
+		LimitNote:   "team-setup starts brainstorm only (start whiteboard and chat separately); run `brainstorm backup` after each session.",
 	},
 	{
 		Name:        "whiteboard",
@@ -143,9 +143,9 @@ var siblingCatalog = []ToolSpec{
 		Name:        "founder-bootcamp",
 		RelPath:     "founder-bootcamp/bootcamp.bsh",
 		Runner:      "bashsharp",
-		Stages:      []string{"demo", "write", "submit"},
+		Stages:      []string{"demo", "write"},
 		Modes:       []string{"alone", "team"},
-		Description: "Reuse `deck`, `demo`, `preflight` (PDF check), `check-site`, and live-browser `takeover` (person logs in and clicks Submit).",
+		Description: "Reuse `deck`, `demo`, `preflight` (PDF check), and `check-site` helpers.",
 	},
 	{
 		Name:        "notepad",
