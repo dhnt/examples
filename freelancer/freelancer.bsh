@@ -2,8 +2,14 @@
 ~~~skill as guide
 ---
 name: freelancer
-description: Client side of Freelancer.com through its public API - post a job with a budget range, read its bids, award one, create and release milestones. Every write is one item the owner approves through bashy approve before it is sent, and it is sent once. Use when an owner offers paid work on Freelancer.com (Sprint 926 paid-work workflow).
+description: Direct programming route for Freelancer.com, disabled for real use; use prepared text and post it yourself.
 ---
+This example is the direct programming route, switched off for real use.
+Freelancer.com permits automated access only with permission. Until its
+official assistant connection is available here, treat Freelancer.com as a
+prepared-text site: review the text and press Post yourself. The commands
+below work only with a loopback fixture or as local dry runs.
+
 `bashy freelancer VERB ... [--dry-run] [--json]`
 
 Reads (no approval):
