@@ -9,11 +9,14 @@ package challengeguide
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -796,6 +799,157 @@ func TestAIRule(t *testing.T) {
 		if got := ruleLine(t, out, "ai"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// standin is an HTTP proxy on 127.0.0.1: it answers each request with a
+// set status (else 200) and records what was asked and by which client.
+type standin struct {
+	mu     sync.Mutex
+	status map[string]int
+	seen   []string
+}
+
+func (s *standin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.seen = append(s.seen, r.Method+" "+r.URL.String()+" "+r.Header.Get("User-Agent"))
+	s.mu.Unlock()
+	code, ok := s.status[r.URL.String()]
+	if !ok {
+		code = 200
+	}
+	if code >= 300 && code < 400 {
+		w.Header().Set("Location", "https://elsewhere.example/x")
+	}
+	w.WriteHeader(code)
+}
+
+// asked counts the GETs for one address.
+func (s *standin) asked(u string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, line := range s.seen {
+		if line == "GET "+u+" challenge-guide" {
+			n++
+		}
+	}
+	return n
+}
+
+// onlineRules and onlinePost are the good files with plain http addresses,
+// so the stand-in proxy receives them without TLS.
+var onlineRules = strings.ReplaceAll(goodRules, "https://", "http://")
+var onlinePost = strings.ReplaceAll(goodPost, "https://", "http://")
+
+// 14 and 15 with --online: each link fetched once with the client name
+// challenge-guide; 2xx and 3xx answer; a repository that is 4xx is not public.
+func TestOnlineLinks(t *testing.T) {
+	const page, repo = "http://example.com/challenges/test", "http://git.example/octo/archive"
+	st := &standin{status: map[string]int{}}
+	srv := httptest.NewServer(st)
+	defer srv.Close()
+	proxy := []string{"HTTP_PROXY=" + srv.URL, "http_proxy=" + srv.URL, "NO_PROXY=", "no_proxy="}
+
+	f := newFixture(t, onlineRules, postFiles(onlinePost))
+	f.env = proxy
+	out, code := f.run("2027-01-10T10:00:00Z", "--online")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "links"); got != "ok links: 2 links opened" {
+		t.Fatalf("opened: %q", got)
+	}
+	if got := ruleLine(t, out, "code"); got != "ok code: "+repo {
+		t.Fatalf("code online: %q", got)
+	}
+	if st.asked(page) != 1 || st.asked(repo) != 1 {
+		t.Fatalf("each link once, got %v", st.seen)
+	}
+
+	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if st.asked(page) != 1 || st.asked(repo) != 1 {
+		t.Fatalf("without --online nothing is opened, got %v", st.seen)
+	}
+
+	st.status[repo] = 404
+	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f.env = proxy
+	out, code = f.run("2027-01-10T10:00:00Z", "--online")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "links"); got != "missing links: "+repo+" — 404 Not Found — open each and fix it" {
+		t.Fatalf("404: %q", got)
+	}
+	if got := ruleLine(t, out, "code"); got != "missing code: the repository is not public or the link is wrong ("+repo+" answered 404 Not Found)" {
+		t.Fatalf("repository 404: %q", got)
+	}
+
+	st.status[repo] = 302
+	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f.env = proxy
+	out, code = f.run("2027-01-10T10:00:00Z", "--online")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "links"); got != "ok links: 2 links opened" {
+		t.Fatalf("redirect answers: %q", got)
+	}
+	if got := ruleLine(t, out, "code"); got != "you must check code: "+repo+" answered 302 Found — open it in a private browser window" {
+		t.Fatalf("repository redirect: %q", got)
+	}
+
+	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f.env = []string{"HTTP_PROXY=http://127.0.0.1:1", "http_proxy=http://127.0.0.1:1", "NO_PROXY=", "no_proxy="}
+	out, code = f.run("2027-01-10T10:00:00Z", "--online")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "links"); got != "missing links: "+page+" — no answer; "+repo+" — no answer — open each and fix it" {
+		t.Fatalf("no answer: %q", got)
+	}
+}
+
+// finderRules is the same made-up challenge in the finder's record shape.
+const finderRules = `{
+  "name": "Test Challenge", "challenge_url": "https://example.com/challenges/test",
+  "contest_rules_url": "https://example.com/page/test-rules", "official_rules_url": "https://example.com/page/official-rules",
+  "dates": {"opens_at": "2026-12-30T09:00:00-08:00", "closes_at": "2027-01-17T23:59:00-08:00"},
+  "eligibility": {"team_allowed": false, "min_age_years": 18, "language_for_prizes": "en", "ai_help_allowed": true,
+    "max_entries_per_prompt": 1, "prior_work_rule": "Any prior work must be credited explicitly."},
+  "prompts": [
+    {"id": "archive", "title": "Build Your Archive", "required_tags": ["testchallenge"],
+     "required_headings": ["## What I Built", "## Demo", "## Code", "## How I Built It"],
+     "optional_headings": ["## Prize Categories"], "requires_public_repo": true, "requires_demo": true},
+    {"id": "goals", "title": "Write About Your Goals", "required_tags": ["testchallenge"],
+     "required_headings": [], "optional_headings": [], "requires_public_repo": false, "requires_demo": false}
+  ]
+}`
+
+// The finder's record shape reads the same as the contract's shape.
+func TestFinderRecord(t *testing.T) {
+	f := newFixture(t, finderRules, goodFiles())
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	for prefix, want := range map[string]string{
+		"ok date:":                 "ok date: ends 2027-01-17T23:59:00-08:00, 7 days left",
+		"ok tags:":                 "ok tags: testchallenge present",
+		"ok sections:":             "ok sections: 4 required sections filled, 0 optional present",
+		"ok one entry per prompt:": "ok one entry per prompt: limit 1, no other entry for Build Your Archive",
+		"ok code:":                 "ok code: https://git.example/octo/archive",
+		"ok demo:":                 "ok demo: a link or a picture under ## Demo",
+		"ok prior work:":           "ok prior work: credited under ## Prior work",
+		"ok language:":             "ok language: English",
+		"ok ai:":                   "ok ai: AI help is allowed; the post names no AI tool",
+		"you must check team:":     "you must check team: teams are not allowed; this entry is one person's own",
+		"you must check age:":      "you must check age: only you can say you are 18 or older",
+		"you must check terms:":    "you must check terms: only you accept the rules pages: https://example.com/page/test-rules, https://example.com/page/official-rules",
+	} {
+		if got := line(t, out, prefix); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	if !strings.HasPrefix(out, "Test Challenge: https://example.com/challenges/test ; https://example.com/page/test-rules ; https://example.com/page/official-rules — clock: ") {
+		t.Fatalf("first line:\n%s", out)
+	}
+	f = newFixture(t, finderRules, map[string]string{"post.md": goalsPost})
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if strings.Contains(out, " code: ") || strings.Contains(out, " demo: ") {
+		t.Fatalf("prompt without needs: no code or demo line:\n%s", out)
 	}
 }
 

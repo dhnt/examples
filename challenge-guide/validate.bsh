@@ -81,7 +81,108 @@ func loadRules(path string) (map[string]any, string) {
 	if _, ok := doc["prompts"].([]any); !ok {
 		return nil, "rules file has no prompts list: " + path
 	}
+	normalize(doc)
 	return doc, ""
+}
+
+// headingNames reads a list of headings as the finder writes them ("##
+// Name") into plain section names.
+func headingNames(v any) []any {
+	items, _ := v.([]any)
+	var out []any
+	for _, it := range items {
+		if s, ok := it.(string); ok {
+			out = append(out, strings.TrimSpace(strings.TrimLeft(s, "# ")))
+		}
+	}
+	return out
+}
+
+// normalize maps the finder's record names onto the contract's names
+// (dates.closes_at to ends, required_tags to tags, ...), so a record in
+// either shape is read; a schema field means the contract's shape.
+func normalize(doc map[string]any) {
+	if _, ok := doc["schema"]; ok {
+		return
+	}
+	dates, _ := doc["dates"].(map[string]any)
+	el, _ := doc["eligibility"].(map[string]any)
+	take := func(m map[string]any, dst string, src ...string) {
+		if v, ok := m[dst]; ok && v != nil && v != "" {
+			return
+		}
+		for _, s := range src {
+			if v, ok := m[s]; ok && v != nil {
+				m[dst] = v
+				return
+			}
+		}
+	}
+	take(doc, "url", "challenge_url")
+	if _, ok := doc["rules_urls"]; !ok {
+		var pages []any
+		for _, k := range []string{"contest_rules_url", "official_rules_url"} {
+			if v, ok := doc[k]; ok && v != nil {
+				pages = append(pages, v)
+			}
+		}
+		if len(pages) > 0 {
+			doc["rules_urls"] = pages
+		}
+	}
+	if dates != nil {
+		if _, ok := doc["starts"]; !ok {
+			doc["starts"] = dates["opens_at"]
+		}
+		if _, ok := doc["ends"]; !ok {
+			doc["ends"] = dates["closes_at"]
+		}
+	}
+	if el != nil {
+		for _, pair := range [][2]string{{"language", "language_for_prizes"}, {"ai_allowed", "ai_help_allowed"},
+			{"team", "team_allowed"}, {"min_age", "min_age_years"}} {
+			if v, ok := el[pair[1]]; ok {
+				if _, have := doc[pair[0]]; !have {
+					doc[pair[0]] = v
+				}
+			}
+		}
+		if _, ok := doc["credit_prior_work"]; !ok {
+			if s, _ := el["prior_work_rule"].(string); s != "" {
+				doc["credit_prior_work"] = true
+			}
+		}
+	}
+	items, _ := doc["prompts"].([]any)
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		take(m, "tags", "required_tags")
+		take(m, "entries_max", "max_entries")
+		if v, ok := el["max_entries_per_prompt"]; ok && v != nil {
+			if _, have := m["entries_max"]; !have {
+				m["entries_max"] = v
+			}
+		}
+		if _, ok := m["required_sections"]; !ok {
+			m["required_sections"] = headingNames(m["required_headings"])
+		}
+		if _, ok := m["optional_sections"]; !ok {
+			m["optional_sections"] = headingNames(m["optional_headings"])
+		}
+		if _, ok := m["needs"]; !ok {
+			var wants []any
+			if b, _ := m["requires_public_repo"].(bool); b {
+				wants = append(wants, "public_code")
+			}
+			if b, _ := m["requires_demo"].(bool); b {
+				wants = append(wants, "demo")
+			}
+			m["needs"] = wants
+		}
+	}
 }
 
 // str reads a string fact; "" when it is not there.
@@ -617,9 +718,17 @@ func linkProblem(target string) string {
 	return ""
 }
 
+// fetched remembers the answer of every address opened in this run, so
+// each distinct link is fetched once.
+var fetched = map[string]string{}
+
 // fetch does one GET without following redirects; it answers the status
 // text or "no answer".
 func fetch(target string) string {
+	if status, ok := fetched[target]; ok {
+		return status
+	}
+	fetched[target] = "no answer"
 	req, err := http.NewRequest("GET", target, nil)
 	if err != nil {
 		return "no answer"
@@ -636,6 +745,7 @@ func fetch(target string) string {
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
+	fetched[target] = resp.Status
 	return resp.Status
 }
 
@@ -789,11 +899,11 @@ func codeLines(rules, chosen map[string]any, p post, entryDir string, online boo
 	if online {
 		status := fetch(repo)
 		switch {
-		case opened(status):
-		case strings.HasPrefix(status, "3"), !strings.HasPrefix(status, "4"):
-			return []finding{{"you must check", "code", repo + " answered " + status + " — open it in a private browser window"}}
-		default:
+		case strings.HasPrefix(status, "2"):
+		case strings.HasPrefix(status, "4"):
 			return []finding{{"missing", "code", "the repository is not public or the link is wrong (" + repo + " answered " + status + ")"}}
+		default:
+			return []finding{{"you must check", "code", repo + " answered " + status + " — open it in a private browser window"}}
 		}
 	}
 	if origin, ok := gitOrigin(filepath.Join(entryDir, "code")); ok && !sameRepo(origin, repo) {
