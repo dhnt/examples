@@ -195,6 +195,23 @@ func line(t *testing.T, out, prefix string) string {
 	return got[0]
 }
 
+// ruleLine returns the one output line of a rule, whatever its kind.
+func ruleLine(t *testing.T, out, rule string) string {
+	t.Helper()
+	var got []string
+	for _, l := range strings.Split(out, "\n") {
+		for _, kind := range []string{"ok ", "missing ", "you must check "} {
+			if strings.HasPrefix(l, kind+rule+": ") {
+				got = append(got, l)
+			}
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("want one %s line, got %d:\n%s", rule, len(got), out)
+	}
+	return got[0]
+}
+
 func wantCode(t *testing.T, out string, got, want int) {
 	t.Helper()
 	if got != want {
@@ -345,6 +362,83 @@ func TestPersonLinesAndCount(t *testing.T) {
 	}
 	if got := line(t, out, "you must check age:"); got != "you must check age: min_age not found — read the rules page" {
 		t.Fatalf("age not found: %q", got)
+	}
+}
+
+// 8: the prompt is the one the submission line names, else the front matter.
+func TestPromptRule(t *testing.T) {
+	f := newFixture(t, goodRules, goodFiles())
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := line(t, out, "ok prompt:"); got != "ok prompt: Build Your Archive (archive)" {
+		t.Fatalf("good: %q", got)
+	}
+	out, code = f.run("2027-01-10T10:00:00Z", "archive")
+	wantCode(t, out, code, 0)
+	out, code = f.run("2027-01-10T10:00:00Z", "goals")
+	wantCode(t, out, code, 1)
+	if got := line(t, out, "missing prompt:"); got != "missing prompt: the post is for Build Your Archive (archive), goals was asked for" {
+		t.Fatalf("other prompt asked: %q", got)
+	}
+
+	goals := strings.Replace(strings.Replace(goodPost, "prompt: archive", "prompt: goals", 1),
+		"*This is a submission for the [Test Challenge: Build Your Archive](https://example.com/challenges/test)*\n\n", "", 1)
+	f = newFixture(t, goodRules, map[string]string{"post.md": goals})
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := line(t, out, "ok prompt:"); got != "ok prompt: Write About Your Goals (goals)" {
+		t.Fatalf("front matter prompt: %q", got)
+	}
+
+	none := strings.Replace(goals, "prompt: goals", "", 1)
+	f = newFixture(t, goodRules, map[string]string{"post.md": none})
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := line(t, out, "missing prompt:"); got != "missing prompt: say which prompt this entry is for" {
+		t.Fatalf("no prompt: %q", got)
+	}
+	if strings.Contains(out, " tags: ") {
+		t.Fatalf("no prompt chosen: tags are not checked:\n%s", out)
+	}
+
+	wrongPage := strings.Replace(goodPost, "(https://example.com/challenges/test)*", "(https://elsewhere.example/x)*", 1)
+	f = newFixture(t, goodRules, map[string]string{"post.md": wrongPage})
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if got := line(t, out, "missing prompt:"); got != "missing prompt: the submission line names https://elsewhere.example/x, this challenge's page is https://example.com/challenges/test" {
+		t.Fatalf("other page: %q", got)
+	}
+	f = newFixture(t, goodRules, map[string]string{"post.md": strings.Replace(goals, "prompt: goals", "prompt: nope", 1)})
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if got := line(t, out, "missing prompt:"); got != "missing prompt: the front matter names prompt nope, which is not in the rules file" {
+		t.Fatalf("unknown front prompt: %q", got)
+	}
+}
+
+// 9: a title and every tag of the prompt, however the tags are written.
+func TestTagsRule(t *testing.T) {
+	f := newFixture(t, goodRules, goodFiles())
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := line(t, out, "ok tags:"); got != "ok tags: testchallenge present" {
+		t.Fatalf("good: %q", got)
+	}
+	for _, tc := range []struct{ name, front, want string }{
+		{"tag missing", "title: My Archive\ntags: [showcase]", "missing tags: add #testchallenge"},
+		{"title empty", "title: \ntags: [showcase]", "missing tags: add #testchallenge; the title is empty"},
+		{"list with # and caps", "title: My Archive\ntags:\n  - Showcase\n  - #TestChallenge", "ok tags: testchallenge present"},
+		{"comma line", "title: My Archive\ntags: Showcase, TestChallenge", "ok tags: testchallenge present"},
+	} {
+		files := goodFiles()
+		files["post.md"] = strings.Replace(goodPost, "title: My Archive\ntags: [testchallenge, showcase]", tc.front, 1)
+		f = newFixture(t, goodRules, files)
+		out, code := f.run("2027-01-10T10:00:00Z")
+		if strings.HasPrefix(tc.want, "missing") {
+			wantCode(t, out, code, 1)
+		} else {
+			wantCode(t, out, code, 0)
+		}
+		if got := ruleLine(t, out, "tags"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

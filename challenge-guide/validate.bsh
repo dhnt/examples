@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -251,6 +252,145 @@ func hasPrompt(rules map[string]any, id string) bool {
 	return false
 }
 
+// post is the entry's post.md: its front matter keys, the tags and the body.
+type post struct {
+	front map[string]string
+	tags  []string
+	body  string
+}
+
+var keyRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$`)
+
+// readPost splits the front matter (between --- lines) from the body and
+// reads its simple keys; tags may be a list, [a, b] or a, b.
+func readPost(path string) (post, string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return post{}, "post.md cannot be read: " + path
+	}
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	p := post{front: map[string]string{}}
+	if strings.HasPrefix(text, "---\n") {
+		rest := text[4:]
+		if end := strings.Index(rest, "\n---"); end >= 0 {
+			p.front, p.tags = parseFront(rest[:end])
+			p.body = strings.TrimSpace(rest[end+4:])
+			return p, ""
+		}
+	}
+	p.body = strings.TrimSpace(text)
+	return p, ""
+}
+
+// parseFront reads "key: value" lines; a key with no value takes the
+// "- item" lines that follow. tags go to the list.
+func parseFront(text string) (map[string]string, []string) {
+	m := map[string]string{}
+	var tags []string
+	lines := strings.Split(text, "\n")
+	for i := 0; i < len(lines); i++ {
+		kv := keyRe.FindStringSubmatch(lines[i])
+		if kv == nil {
+			continue
+		}
+		key, val := kv[1], strings.TrimSpace(kv[2])
+		val = strings.Trim(val, `"'`)
+		if val == "" && i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "- ") {
+			for i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "- ") {
+				i++
+				tags = append(tags, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), "- ")))
+			}
+			continue
+		}
+		val = strings.Trim(val, "[]")
+		if key == "tags" {
+			for _, t := range strings.Split(val, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					tags = append(tags, t)
+				}
+			}
+			continue
+		}
+		m[key] = val
+	}
+	return m, tags
+}
+
+// prompts returns the rules file's prompts as maps.
+func prompts(rules map[string]any) []map[string]any {
+	var out []map[string]any
+	items, _ := rules["prompts"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// submissionRe is the site's template line naming the challenge and prompt.
+var submissionRe = regexp.MustCompile(`\*\s*This is a submission for the\s*\[([^\]]*)\]\(([^)\s]+)\)`)
+
+// choosePrompt is rule 8: the prompt named by the submission line, else the
+// front matter key prompt; it returns nil when the post names none.
+func choosePrompt(rules map[string]any, p post, promptID string) (map[string]any, []finding) {
+	var chosen map[string]any
+	why := "say which prompt this entry is for"
+	if m := submissionRe.FindStringSubmatch(p.body); m != nil {
+		label, url := strings.ToLower(m[1]), strings.TrimRight(m[2], "/")
+		page := strings.TrimRight(str(rules, "url"), "/")
+		if page != "" && url != page {
+			why = "the submission line names " + m[2] + ", this challenge's page is " + page
+		}
+		for _, pr := range prompts(rules) {
+			if page != "" && url != page {
+				break
+			}
+			if title := strings.ToLower(str(pr, "title")); title != "" && strings.HasSuffix(label, title) {
+				chosen = pr
+			}
+		}
+	} else if id := p.front["prompt"]; id != "" {
+		for _, pr := range prompts(rules) {
+			if str(pr, "id") == id {
+				chosen = pr
+			}
+		}
+		if chosen == nil {
+			why = "the front matter names prompt " + id + ", which is not in the rules file"
+		}
+	}
+	if chosen == nil {
+		return nil, []finding{{"missing", "prompt", why}}
+	}
+	name := str(chosen, "title") + " (" + str(chosen, "id") + ")"
+	if promptID != "" && promptID != str(chosen, "id") {
+		return chosen, []finding{{"missing", "prompt", "the post is for " + name + ", " + promptID + " was asked for"}}
+	}
+	return chosen, []finding{{"ok", "prompt", name}}
+}
+
+// tagLines is rule 9: a title, and every tag of the prompt in the tags.
+func tagLines(pr map[string]any, p post) []finding {
+	have := map[string]bool{}
+	for _, t := range p.tags {
+		have[strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(t), "#")))] = true
+	}
+	var lack []string
+	for _, t := range list(pr, "tags") {
+		if !have[strings.ToLower(strings.TrimSpace(t))] {
+			lack = append(lack, "#"+t)
+		}
+	}
+	if strings.TrimSpace(p.front["title"]) == "" {
+		lack = append(lack, "the title is empty")
+	}
+	if len(lack) > 0 {
+		return []finding{{"missing", "tags", "add " + strings.Join(lack, "; ")}}
+	}
+	return []finding{{"ok", "tags", strings.Join(list(pr, "tags"), ", ") + " present"}}
+}
+
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
@@ -271,6 +411,15 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 	fs, bad := dateLines(rules, now)
 	if bad != "" {
 		return "2\n" + bad + "\n"
+	}
+	p, bad := readPost(filepath.Join(entryDir, "post.md"))
+	if bad != "" {
+		return "2\n" + bad + "\n"
+	}
+	chosen, fs2 := choosePrompt(rules, p, promptID)
+	fs = append(fs, fs2...)
+	if chosen != nil {
+		fs = append(fs, tagLines(chosen, p)...)
 	}
 	fs = append(fs, personLines(rules)...)
 	return finish(firstLine(rules, clock), fs)
