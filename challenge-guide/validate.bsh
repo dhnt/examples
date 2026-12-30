@@ -680,6 +680,160 @@ func linkLines(p post, online bool) []finding {
 	return []finding{{"ok", "links", fmt.Sprintf("%d links opened", len(good))}}
 }
 
+// needs says whether the prompt asks for this thing (public_code, demo).
+func needs(pr map[string]any, what string) bool {
+	for _, n := range list(pr, "needs") {
+		if n == what {
+			return true
+		}
+	}
+	return false
+}
+
+// sectionOrAll is the text under a heading, else the whole body.
+func sectionOrAll(secs []section, body, name string) string {
+	if s := findSection(secs, name); s != nil {
+		return s.text
+	}
+	return body
+}
+
+// repoLinks lists the links of a text with the form host/owner/repository
+// (more path parts allowed), leaving out the challenge's own pages.
+func repoLinks(text string, pages map[string]bool) []string {
+	var out []string
+	for _, l := range linksOf(text) {
+		if l.image || pages[l.target] || linkProblem(l.target) != "" {
+			continue
+		}
+		u, _ := url.Parse(l.target)
+		if len(strings.Split(strings.Trim(u.Path, "/"), "/")) >= 2 {
+			out = append(out, l.target)
+		}
+	}
+	return out
+}
+
+// gitOrigin reads the push address of the code folder's git repository
+// when it has one; a pushurl wins over the url.
+func gitOrigin(codeDir string) (string, bool) {
+	git := filepath.Join(codeDir, ".git")
+	if b, err := os.ReadFile(git); err == nil {
+		git = strings.TrimSpace(strings.TrimPrefix(string(b), "gitdir:"))
+		if !filepath.IsAbs(git) {
+			git = filepath.Join(codeDir, git)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(git, "config"))
+	if err != nil {
+		return "", false
+	}
+	origin, url, push := false, "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(l, "[remote "):
+			origin = strings.Contains(l, "\"origin\"")
+		case origin && strings.HasPrefix(l, "pushurl"):
+			push = gitValue(l[len("pushurl"):])
+		case origin && strings.HasPrefix(l, "url"):
+			url = gitValue(l[len("url"):])
+		}
+	}
+	if push != "" {
+		return push, true
+	}
+	return url, url != ""
+}
+
+// gitValue reads the value of a git config line after its key.
+func gitValue(s string) string {
+	return strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "=")), `"`)
+}
+
+// sameRepo says whether two addresses name one repository.
+func sameRepo(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if strings.HasPrefix(s, "git@") {
+			host, path, _ := strings.Cut(strings.TrimPrefix(s, "git@"), ":")
+			s = "ssh://" + host + "/" + path
+		}
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			s = u.Host + u.Path
+		}
+		return strings.TrimSuffix(strings.TrimRight(s, "/"), ".git")
+	}
+	return norm(a) == norm(b)
+}
+
+// codeLines is rule 15: a public repository link under Code (else
+// anywhere), online the same one the code folder pushes to.
+func codeLines(rules, chosen map[string]any, p post, entryDir string, online bool) []finding {
+	if !needs(chosen, "public_code") {
+		return nil
+	}
+	pages := map[string]bool{str(rules, "url"): true}
+	for _, u := range list(rules, "rules_urls") {
+		pages[u] = true
+	}
+	secs := sectionsOf(p.body)
+	repos := repoLinks(sectionOrAll(secs, p.body, "Code"), pages)
+	if len(repos) == 0 {
+		return []finding{{"missing", "code", "add a link to your public repository under ## Code"}}
+	}
+	repo := repos[0]
+	if online {
+		status := fetch(repo)
+		switch {
+		case opened(status):
+		case strings.HasPrefix(status, "3"), !strings.HasPrefix(status, "4"):
+			return []finding{{"you must check", "code", repo + " answered " + status + " — open it in a private browser window"}}
+		default:
+			return []finding{{"missing", "code", "the repository is not public or the link is wrong (" + repo + " answered " + status + ")"}}
+		}
+	}
+	if origin, ok := gitOrigin(filepath.Join(entryDir, "code")); ok && !sameRepo(origin, repo) {
+		return []finding{{"missing", "code", "the code folder pushes to " + origin + ", the post names " + repo + " — make them the same"}}
+	}
+	return []finding{{"ok", "code", repo}}
+}
+
+// demoLine is rule 16: a link or a picture under Demo (else anywhere).
+func demoLine(chosen map[string]any, p post) []finding {
+	if !needs(chosen, "demo") {
+		return nil
+	}
+	secs := sectionsOf(p.body)
+	if len(linksOf(sectionOrAll(secs, p.body, "Demo"))) == 0 {
+		return []finding{{"missing", "demo", "a link to the deployed project, a demo video, or screenshots under ## Demo"}}
+	}
+	return []finding{{"ok", "demo", "a link or a picture under ## Demo"}}
+}
+
+var priorLineRe = regexp.MustCompile(`(?im)^\s*prior work:\s*(\S.*)$`)
+
+// priorLines is rule 17: prior work credited under a heading, or stated
+// in a "Prior work:" line.
+func priorLines(rules map[string]any, p post) []finding {
+	switch fact(rules, "credit_prior_work") {
+	case "no":
+		return nil
+	case "not found":
+		return []finding{{"you must check", "prior work", "not found — read the rules page"}}
+	}
+	for _, s := range sectionsOf(p.body) {
+		f := fold(s.name)
+		if (strings.Contains(f, "priorwork") || strings.Contains(f, "credits") || strings.Contains(f, "acknowledgements")) && hasContent(s.text) {
+			return []finding{{"ok", "prior work", "credited under ## " + s.name}}
+		}
+	}
+	if priorLineRe.MatchString(p.body) {
+		return []finding{{"ok", "prior work", "stated in a Prior work: line"}}
+	}
+	return []finding{{"missing", "prior work", "name the prior work you built on, with a link, or write \"Prior work: none\""}}
+}
+
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
@@ -711,7 +865,10 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 		fs = append(fs, tagLines(chosen, p)...)
 		fs = append(fs, sectionLines(chosen, p)...)
 		fs = append(fs, oneEntryLine(rules, chosen, entryDir)...)
+		fs = append(fs, codeLines(rules, chosen, p, entryDir, online == "1")...)
+		fs = append(fs, demoLine(chosen, p)...)
 	}
+	fs = append(fs, priorLines(rules, p)...)
 	fs = append(fs, templateLine(p)...)
 	fs = append(fs, linkLines(p, online == "1")...)
 	fs = append(fs, personLines(rules)...)

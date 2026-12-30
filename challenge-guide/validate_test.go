@@ -369,7 +369,7 @@ func TestPersonLinesAndCount(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	}
-	if got := line(t, out, "6 ok, "); got != "6 ok, 0 missing, 5 you must check" {
+	if got := line(t, out, "9 ok, "); got != "9 ok, 0 missing, 5 you must check" {
 		t.Fatalf("count: %q", got)
 	}
 	if !strings.HasPrefix(out, "Test Challenge: https://example.com/challenges/test ; https://example.com/page/test-rules — clock: ") {
@@ -574,6 +574,98 @@ func TestLinksRule(t *testing.T) {
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "links"); got != "ok links: none" {
 		t.Fatalf("no links (a picture file is not a link): %q", got)
+	}
+}
+
+// withCode is the good entry with a code folder that is a git repository
+// pushing to origin.
+func withCode(origin string) map[string]string {
+	files := goodFiles()
+	files["code/.git/config"] = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = " + origin + "\n"
+	return files
+}
+
+// 15: a public repository link under Code, the same one the code folder pushes to.
+func TestCodeRule(t *testing.T) {
+	const repo = "https://git.example/octo/archive"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"no repository in the folder", goodFiles(), "ok code: " + repo},
+		{"same address", withCode("git@git.example:octo/archive.git"), "ok code: " + repo},
+		{"another address", withCode("https://other.example/octo/archive"),
+			"missing code: the code folder pushes to https://other.example/octo/archive, the post names " + repo + " — make them the same"},
+		{"no link under Code", withPost("The repository is [octo/archive](" + repo + ").", "Coming soon."),
+			"missing code: add a link to your public repository under ## Code"},
+		{"one path part only", withPost("The repository is [octo/archive](" + repo + ").", "See https://git.example/octo."),
+			"missing code: add a link to your public repository under ## Code"},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "code"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost, "code/README.md": "# Goals\n"})
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if strings.Contains(out, " code: ") {
+		t.Fatalf("prompt without public_code: no code line:\n%s", out)
+	}
+}
+
+// 16: a link or a picture under Demo, else anywhere in the post.
+func TestDemoRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"picture", goodFiles(), "ok demo: a link or a picture under ## Demo"},
+		{"nothing", withPost("![The archive page](shot.png)", "Coming soon."), "missing demo: a link to the deployed project, a demo video, or screenshots under ## Demo"},
+		{"no Demo heading, link elsewhere", withPost("## Demo\n![The archive page](shot.png)", ""), "ok demo: a link or a picture under ## Demo"},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "demo"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost})
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if strings.Contains(out, " demo: ") {
+		t.Fatalf("prompt without demo: no demo line:\n%s", out)
+	}
+}
+
+// 17: prior work credited under a heading or stated in a line; not asked: no line.
+func TestPriorWorkRule(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"under a heading", goodFiles(), "ok prior work: credited under ## Prior work"},
+		{"a line", withPost("## Prior work\nBuilt on the archive script from last year.", "Prior work: none"), "ok prior work: stated in a Prior work: line"},
+		{"nothing", withPost("## Prior work\nBuilt on the archive script from last year.", ""), "missing prior work: name the prior work you built on, with a link, or write \"Prior work: none\""},
+		{"empty heading", withPost("Built on the archive script from last year.", ""), "missing prior work: name the prior work you built on, with a link, or write \"Prior work: none\""},
+	} {
+		f := newFixture(t, goodRules, tc.files)
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if got := ruleLine(t, out, "prior work"); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	f := newFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": false`, 1), goodFiles())
+	out, _ := f.run("2027-01-10T10:00:00Z")
+	if strings.Contains(out, " prior work: ") {
+		t.Fatalf("credit not asked: no prior work line:\n%s", out)
+	}
+	f = newFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": "not found"`, 1), goodFiles())
+	out, _ = f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "prior work"); got != "you must check prior work: not found — read the rules page" {
+		t.Fatalf("not found: %q", got)
 	}
 }
 
