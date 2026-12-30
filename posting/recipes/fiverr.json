@@ -1,0 +1,38 @@
+{
+  "site": "Fiverr",
+  "official": {
+    "status": "available",
+    "source": "https://help.fiverr.com/hc/en-us/articles/52715474121361-Using-Fiverr-MCP-in-your-AI-agent"
+  },
+  "places": {
+    "job": {
+      "name": "Buyer brief",
+      "page": "https://www.fiverr.com/",
+      "fields": [
+        "title",
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open Fiverr and sign in.",
+        "Create a project brief using the prepared title, budget, and text.",
+        "Review the brief and submit it to receive tailored offers."
+      ],
+      "source": "https://help.fiverr.com/hc/en-us/articles/360010558038-How-Fiverr-works-for-clients"
+    },
+    "bid": {
+      "name": "Personalized offer",
+      "page": "https://www.fiverr.com/",
+      "fields": [
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open a project brief you received on Fiverr.",
+        "Use the prepared price and text to create your personalized offer.",
+        "Review the offer and terms before sending."
+      ],
+      "source": "https://help.fiverr.com/hc/en-us/articles/360010639617-A-freelancer-s-guide-to-the-Fiverr-order-process"
+    }
+  }
+}

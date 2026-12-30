@@ -1,0 +1,40 @@
+{
+  "site": "Upwork",
+  "official": {
+    "status": "available",
+    "source": "https://www.upwork.com/developer/documentation/graphql/api/docs/index.html"
+  },
+  "places": {
+    "job": {
+      "name": "Job post",
+      "page": "https://www.upwork.com/",
+      "fields": [
+        "title",
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open Upwork and sign in to your client account.",
+        "Choose Post a job from your client dashboard.",
+        "Copy the title and budget. Paste the text into the job description.",
+        "Choose the skills, scope, and contract type. Review before posting."
+      ],
+      "source": "https://support.upwork.com/hc/en-us/articles/211063408-How-to-post-a-job"
+    },
+    "bid": {
+      "name": "Proposal",
+      "page": "https://www.upwork.com/",
+      "fields": [
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open the job and select Apply now.",
+        "Set your rate or bid and estimated duration. Paste the text into the cover letter.",
+        "Answer screening questions and add relevant work samples if requested.",
+        "Review the proposal and Connects cost before sending."
+      ],
+      "source": "https://support.upwork.com/hc/en-us/articles/211062998-How-to-submit-a-proposal-on-Upwork"
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "site": "Contra",
+  "official": {
+    "status": "unavailable",
+    "source": "https://contra.com/policies/terms"
+  },
+  "places": {
+    "job": {
+      "name": "Opportunity post",
+      "page": "https://contra.com/",
+      "fields": [
+        "title",
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open Contra and sign in.",
+        "Click Hire or Post a Job.",
+        "Copy the title and budget. Paste the text into the opportunity.",
+        "Choose public or private, duration, and skills. Review before you click Post."
+      ],
+      "source": "https://client-help.contra.com/en/articles/9708197-how-to-post-a-job-on-contra"
+    },
+    "bid": {
+      "name": "Proposal",
+      "page": "https://contra.com/",
+      "fields": [
+        "title",
+        "price",
+        "text"
+      ],
+      "steps": [
+        "Open the job feed and choose an opportunity.",
+        "Use the title, price, and text in your proposal.",
+        "Include the payment terms, timeline, deliverables, and any requested work samples.",
+        "Review your proposal before sending."
+      ],
+      "source": "https://contra.com/blog/how-to-start-freelancing-2024-guide-to-become-a-freelancer"
+    }
+  }
+}
