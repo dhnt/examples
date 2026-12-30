@@ -521,6 +521,10 @@ func TestSectionsRule(t *testing.T) {
 		{"optional empty", withPost("## How I Built It", "## Prize Categories\n\n## How I Built It"), "missing sections: write under ## Prize Categories or remove it"},
 		{"other words for a heading", withPost("## What I Built", "## what i built!"), "ok sections: 4 required sections filled, 0 optional present"},
 		{"only a comment", withPost("Weekend work with plain HTML.", "<!-- Tell us how -->"), "missing sections: write under ## How I Built It or remove it"},
+		{"only a sub-heading with text", withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where\nThe repository is [octo/archive](https://git.example/octo/archive)."),
+			"ok sections: 4 required sections filled, 0 optional present"},
+		{"only a sub-heading, no text", withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where"), "missing sections: write under ## Code or remove it"},
+		{"a required heading one level deeper", withPost("## How I Built It", "### How I Built It"), "ok sections: 4 required sections filled, 0 optional present"},
 	} {
 		f := newFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
@@ -528,8 +532,14 @@ func TestSectionsRule(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, goodRules, postFiles(goalsPost))
+	// the text under a sub-heading is the section's text for the other rules too
+	f := newFixture(t, goodRules, withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where\nThe repository is [octo/archive](https://git.example/octo/archive)."))
 	out, _ := f.run("2027-01-10T10:00:00Z")
+	if got := ruleLine(t, out, "code"); got != "ok code: https://git.example/octo/archive" {
+		t.Fatalf("a link under a sub-heading of ## Code: %q", got)
+	}
+	f = newFixture(t, goodRules, postFiles(goalsPost))
+	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "sections"); got != "ok sections: none required" {
 		t.Fatalf("no required sections: %q", got)
 	}

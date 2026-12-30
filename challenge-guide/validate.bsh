@@ -526,7 +526,10 @@ var commentRe = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
 var imageRe = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
 
 // sectionsOf splits the body at its headings, outside fenced code; the
-// text before the first heading is a section with no name.
+// text before the first heading is a section with no name. A section
+// ends at the next heading of the same or a higher level, so its text
+// holds the text under its sub-headings too (they stay sections of
+// their own, findable by name at any level).
 func sectionsOf(body string) []section {
 	var out []section
 	cur := section{}
@@ -542,7 +545,16 @@ func sectionsOf(body string) []section {
 		}
 		cur.text += l + "\n"
 	}
-	return append(out, cur)
+	out = append(out, cur)
+	for i := range out {
+		if out[i].level == 0 {
+			continue
+		}
+		for j := i + 1; j < len(out) && out[j].level > out[i].level; j++ {
+			out[i].text += out[j].text
+		}
+	}
+	return out
 }
 
 // fold makes a heading comparable: lower case, letters and digits only.

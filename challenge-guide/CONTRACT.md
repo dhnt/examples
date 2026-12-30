@@ -60,7 +60,9 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
 10. `sections` (`required_sections`, `optional_sections`): `ok` when every
     required section has a heading (`#` to `######`, same words, case and
     punctuation ignored) with text or an image under it, and every optional
-    section that is present has text under it. `missing` names each absent
+    section that is present has text under it. A section ends at the next
+    heading of the same or a higher level; the text under its sub-headings is
+    its text. `missing` names each absent
     section ("add ## NAME") and each empty one ("write under ## NAME or
     remove it"). With no required section the line is `ok: none required`.
 11. `template`: `missing` when the body still has an HTML comment (`<!-- …`,
