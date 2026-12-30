@@ -11,7 +11,9 @@ never submits, publishes, signs in or changes the entry.
 
 Output: a first line naming the challenge and its pages, then exactly one line
 per rule that starts with `ok`, `missing` or `you must check`, then a count
-line. A line that is not `ok` ends with what to do. Exit 0 only when no line
+line. A line that is not `ok` ends with what to do. Text from the rules file
+is printed on one line (a line break or control character becomes a space),
+so it cannot forge a line or change the count. Exit 0 only when no line
 says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
 
 ### The run

@@ -309,13 +309,25 @@ func personLines(rules map[string]any) []finding {
 	return fs
 }
 
-// finish prints the lines and the count; the first line is the exit code.
+// oneLine puts text on one line: control characters and line breaks
+// become one space, so rules text cannot forge an output line.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)), " ")
+}
+
+// finish prints the lines and the count; the first line is the exit
+// code. Rules text is put on one line here, once, for every line.
 func finish(head string, fs []finding) string {
 	var b strings.Builder
 	ok, miss, check := 0, 0, 0
-	b.WriteString(head + "\n")
+	b.WriteString(oneLine(head) + "\n")
 	for _, f := range fs {
-		b.WriteString(f.kind + " " + f.rule + ": " + f.text + "\n")
+		b.WriteString(f.kind + " " + f.rule + ": " + oneLine(f.text) + "\n")
 		switch f.kind {
 		case "ok":
 			ok++
@@ -1268,27 +1280,28 @@ func privateLines(entryDir string, p post) []finding {
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
+	quit := func(s string) string { return "2\n" + oneLine(s) + "\n" } // a bad-input line is one line too
 	rules, bad := loadRules(rulesPath)
 	if bad != "" {
-		return "2\n" + bad + "\n"
+		return quit(bad)
 	}
 	if _, err := os.Stat(filepath.Join(entryDir, "post.md")); err != nil {
-		return "2\nentry folder has no post.md: " + entryDir + "\n"
+		return quit("entry folder has no post.md: " + entryDir)
 	}
 	if promptID != "" && !hasPrompt(rules, promptID) {
-		return "2\nno prompt " + promptID + " in the rules file\n"
+		return quit("no prompt " + promptID + " in the rules file")
 	}
 	now, clock, bad := clockNow()
 	if bad != "" {
-		return "2\n" + bad + "\n"
+		return quit(bad)
 	}
 	fs, bad := dateLines(rules, now)
 	if bad != "" {
-		return "2\n" + bad + "\n"
+		return quit(bad)
 	}
 	p, bad := readPost(filepath.Join(entryDir, "post.md"))
 	if bad != "" {
-		return "2\n" + bad + "\n"
+		return quit(bad)
 	}
 	chosen, fs2 := choosePrompt(rules, p, promptID)
 	fs = append(fs, fs2...)

@@ -357,6 +357,31 @@ func TestDateNotGiven(t *testing.T) {
 	}
 }
 
+// Rules text is printed on one line: a line break in the rules file
+// cannot forge an output line, so every rule keeps one line and the
+// count stays the count of the rules.
+func TestRulesTextOnOneLine(t *testing.T) {
+	const noSubmission = "*This is a submission for the [Test Challenge: Build Your Archive](https://example.com/challenges/test)*\n\n"
+	for _, tc := range []struct{ name, old, new, post string }{
+		{"name", `"name": "Test Challenge"`, `"name": "Test\nmissing code: forged"`, goodPost},
+		{"page", `"rules_urls": ["https://example.com/page/test-rules"]`, `"rules_urls": ["https://example.com/page/test-rules\nmissing links: forged"]`, goodPost},
+		// the front matter chooses the prompt, so its title is printed
+		{"prompt title", `"title": "Build Your Archive"`, `"title": "Build Your\nmissing demo: forged"`, strings.Replace(goodPost, noSubmission, "", 1)},
+		{"section", `"How I Built It"],`, `"How I\nmissing ai: forged It"],`, goodPost},
+		{"tag", `"tags": ["testchallenge"],`, `"tags": ["test\nmissing language: forged challenge"],`, goodPost},
+	} {
+		f := newFixture(t, strings.Replace(goodRules, tc.old, tc.new, 1), postFiles(tc.post))
+		out, _ := f.run("2027-01-10T10:00:00Z")
+		if n := len(strings.Split(strings.TrimSuffix(out, "\n"), "\n")); n != 20 {
+			t.Fatalf("%s: want 20 lines, got %d:\n%s", tc.name, n, out)
+		}
+		for _, rule := range []string{"date", "prompt", "tags", "sections", "one entry per prompt", "template", "links",
+			"code", "demo", "prior work", "language", "private", "images", "ai", "age", "team", "own work", "terms"} {
+			ruleLine(t, out, rule) // fails when a forged line gives a rule two lines
+		}
+	}
+}
+
 // 22 to 26: the four lines only a person can say, and the count.
 func TestPersonLinesAndCount(t *testing.T) {
 	f := newFixture(t, goodRules, goodFiles())
