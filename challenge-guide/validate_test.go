@@ -21,20 +21,38 @@ import (
 	"time"
 )
 
-var testWork string
+// The validator's helpers carry the prefix val: the package shares its
+// test files with remind.bsh's, whose TestMain and helpers exist already.
 
-func TestMain(m *testing.M) {
-	var err error
-	testWork, err = os.MkdirTemp("", "challenge-validate-*")
-	if err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	os.RemoveAll(testWork)
-	os.Exit(code)
+// valWork is the folder the validator tests share: the throwaway home of
+// every run and the Go caches of the worker builds. The first test that
+// needs it makes it and the last one that used it removes it, so this
+// file has no TestMain (remind_test.go has the package's).
+var (
+	valWorkOnce sync.Once
+	valWorkDir  string
+	valWorkUses int
+)
+
+func valWork(t *testing.T) string {
+	t.Helper()
+	valWorkOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "challenge-validate-*")
+		if err != nil {
+			panic(err)
+		}
+		valWorkDir = dir
+	})
+	valWorkUses++
+	t.Cleanup(func() {
+		if valWorkUses--; valWorkUses == 0 {
+			os.RemoveAll(valWorkDir)
+		}
+	})
+	return valWorkDir
 }
 
-func here(t *testing.T) string {
+func valHere(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -43,9 +61,9 @@ func here(t *testing.T) string {
 	return filepath.Dir(file)
 }
 
-// bashyBin finds the bashy that runs the script: VALIDATE_TEST_BASHY_BIN
+// valBashyBin finds the bashy that runs the script: VALIDATE_TEST_BASHY_BIN
 // first, then the bashy on the PATH.
-func bashyBin(t *testing.T) string {
+func valBashyBin(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in proxy and the fixtures are POSIX files")
@@ -60,10 +78,11 @@ func bashyBin(t *testing.T) string {
 	return bin
 }
 
-type fixture struct {
+type valFixture struct {
 	t     *testing.T
 	bin   string
 	root  string
+	work  string
 	rules string
 	entry string
 	home  string
@@ -141,14 +160,15 @@ func goodFiles() map[string]string {
 	return map[string]string{"post.md": goodPost, "shot.png": "png", "code/README.md": "# Archive\n"}
 }
 
-// newFixture writes the rules file and the entry folder (files are
+// newValFixture writes the rules file and the entry folder (files are
 // relative to the entry folder).
-func newFixture(t *testing.T, rules string, files map[string]string) *fixture {
+func newValFixture(t *testing.T, rules string, files map[string]string) *valFixture {
 	t.Helper()
 	root := t.TempDir()
-	f := &fixture{t: t, bin: bashyBin(t), root: root,
+	work := valWork(t)
+	f := &valFixture{t: t, bin: valBashyBin(t), root: root, work: work,
 		rules: filepath.Join(root, "rules.json"), entry: filepath.Join(root, "entry"),
-		home: filepath.Join(testWork, "home")}
+		home: filepath.Join(work, "home")}
 	if err := os.MkdirAll(f.entry, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +180,7 @@ func newFixture(t *testing.T, rules string, files map[string]string) *fixture {
 }
 
 // write puts files into the entry folder (or beside it, with "..").
-func (f *fixture) write(files map[string]string) {
+func (f *valFixture) write(files map[string]string) {
 	f.t.Helper()
 	for name, body := range files {
 		path := filepath.Join(f.entry, filepath.FromSlash(name))
@@ -178,19 +198,19 @@ func (f *fixture) write(files map[string]string) {
 
 // run runs the script at the given clock ("" for the system clock) with
 // the extra arguments after RULES and ENTRY.
-func (f *fixture) run(now string, args ...string) (string, int) {
+func (f *valFixture) run(now string, args ...string) (string, int) {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--bashsharp", filepath.Join(here(f.t), "validate.bsh"),
+	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--bashsharp", filepath.Join(valHere(f.t), "validate.bsh"),
 		f.rules, f.entry}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"HOME="+f.home, "BASHY_HOME="+f.home, "BASHY_HINTS=off",
 		"BASHY_FLEET_DIR="+filepath.Join(f.home, "fleet"),
 		"BASHY_APPS_DIR="+filepath.Join(f.home, "apps"), "BASHY_APPS_PATH=",
-		"GOMODCACHE="+filepath.Join(testWork, "modcache"),
-		"GOCACHE="+filepath.Join(testWork, "gocache"),
-		"GOPATH="+filepath.Join(testWork, "gopath"),
+		"GOMODCACHE="+filepath.Join(f.work, "modcache"),
+		"GOCACHE="+filepath.Join(f.work, "gocache"),
+		"GOPATH="+filepath.Join(f.work, "gopath"),
 		"BASHPP_GO="+filepath.Join(runtime.GOROOT(), "bin", "go"),
 		"CHALLENGE_GUIDE_NOW="+now)
 	cmd.Env = append(cmd.Env, f.env...)
@@ -246,7 +266,7 @@ func wantCode(t *testing.T, out string, got, want int) {
 
 // 1: --skill prints the guide with its front matter; --help the usage.
 func TestSkillAndHelp(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, code := f.run("", "--skill")
 	wantCode(t, out, code, 0)
 	for _, want := range []string{"name: challenge-guide", "# challenge-guide — check an entry against the rules"} {
@@ -263,7 +283,7 @@ func TestSkillAndHelp(t *testing.T) {
 
 // 2: bad input is exit 2 with one line and nothing else.
 func TestBadInput(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	for _, tc := range []struct{ name, rules, want string }{
 		{"not JSON", "{not json", "rules file is not JSON"},
 		{"no prompts", `{"name": "Test Challenge"}`, "rules file has no prompts list"},
@@ -285,13 +305,13 @@ func TestBadInput(t *testing.T) {
 	if !strings.HasPrefix(out, "rules file not found: ") {
 		t.Fatalf("missing rules file: %q", out)
 	}
-	f = newFixture(t, goodRules, map[string]string{})
+	f = newValFixture(t, goodRules, map[string]string{})
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 2)
 	if !strings.HasPrefix(out, "entry folder has no post.md") {
 		t.Fatalf("entry without post.md: %q", out)
 	}
-	f = newFixture(t, goodRules, goodFiles())
+	f = newValFixture(t, goodRules, goodFiles())
 	out, code = f.run("2027-01-10T10:00:00Z", "no-such-prompt")
 	wantCode(t, out, code, 2)
 	if !strings.HasPrefix(out, "no prompt no-such-prompt in the rules file") {
@@ -308,7 +328,7 @@ func TestBadInput(t *testing.T) {
 
 // 6 and 7: the date rule, compared as instants.
 func TestDateRule(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, code := f.run("2027-01-18T07:59:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "ok date:"); got != "ok date: ends 2027-01-17T23:59:00-08:00, under an hour left" {
@@ -343,13 +363,13 @@ func TestDateRule(t *testing.T) {
 
 // 6: a missing or "not found" ends is for a person; a malformed date is bad input.
 func TestDateNotGiven(t *testing.T) {
-	f := newFixture(t, strings.Replace(goodRules, `"ends": "2027-01-17T23:59:00-08:00"`, `"ends": "not found"`, 1), goodFiles())
+	f := newValFixture(t, strings.Replace(goodRules, `"ends": "2027-01-17T23:59:00-08:00"`, `"ends": "not found"`, 1), goodFiles())
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "you must check date:"); got != "you must check date: ends not found — read the end date on the page" {
 		t.Fatalf("not found: %q", got)
 	}
-	f = newFixture(t, strings.Replace(goodRules, `"ends": "2027-01-17T23:59:00-08:00"`, `"ends": "2027-01-17"`, 1), goodFiles())
+	f = newValFixture(t, strings.Replace(goodRules, `"ends": "2027-01-17T23:59:00-08:00"`, `"ends": "2027-01-17"`, 1), goodFiles())
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 2)
 	if !strings.HasPrefix(out, "ends is not an RFC 3339 date with a time zone: 2027-01-17") {
@@ -370,7 +390,7 @@ func TestRulesTextOnOneLine(t *testing.T) {
 		{"section", `"How I Built It"],`, `"How I\nmissing ai: forged It"],`, goodPost},
 		{"tag", `"tags": ["testchallenge"],`, `"tags": ["test\nmissing language: forged challenge"],`, goodPost},
 	} {
-		f := newFixture(t, strings.Replace(goodRules, tc.old, tc.new, 1), postFiles(tc.post))
+		f := newValFixture(t, strings.Replace(goodRules, tc.old, tc.new, 1), postFiles(tc.post))
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if n := len(strings.Split(strings.TrimSuffix(out, "\n"), "\n")); n != 20 {
 			t.Fatalf("%s: want 20 lines, got %d:\n%s", tc.name, n, out)
@@ -384,7 +404,7 @@ func TestRulesTextOnOneLine(t *testing.T) {
 
 // 22 to 26: the four lines only a person can say, and the count.
 func TestPersonLinesAndCount(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	for prefix, want := range map[string]string{
@@ -404,7 +424,7 @@ func TestPersonLinesAndCount(t *testing.T) {
 		t.Fatalf("first line must name the challenge and its pages:\n%s", out)
 	}
 
-	f = newFixture(t, strings.Replace(goodRules, `"team": "no", "min_age": 18,`, `"team": "yes", "min_age": "not found",`, 1), goodFiles())
+	f = newValFixture(t, strings.Replace(goodRules, `"team": "no", "min_age": 18,`, `"team": "yes", "min_age": "not found",`, 1), goodFiles())
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "ok team:"); got != "ok team: teams are allowed" {
@@ -417,7 +437,7 @@ func TestPersonLinesAndCount(t *testing.T) {
 
 // 8: the prompt is the one the submission line names, else the front matter.
 func TestPromptRule(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "ok prompt:"); got != "ok prompt: Build Your Archive (archive)" {
@@ -433,7 +453,7 @@ func TestPromptRule(t *testing.T) {
 
 	goals := strings.Replace(strings.Replace(goodPost, "prompt: archive", "prompt: goals", 1),
 		"*This is a submission for the [Test Challenge: Build Your Archive](https://example.com/challenges/test)*\n\n", "", 1)
-	f = newFixture(t, goodRules, postFiles(goals))
+	f = newValFixture(t, goodRules, postFiles(goals))
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := line(t, out, "ok prompt:"); got != "ok prompt: Write About Your Goals (goals)" {
@@ -441,7 +461,7 @@ func TestPromptRule(t *testing.T) {
 	}
 
 	none := strings.Replace(goals, "prompt: goals", "", 1)
-	f = newFixture(t, goodRules, postFiles(none))
+	f = newValFixture(t, goodRules, postFiles(none))
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	if got := line(t, out, "missing prompt:"); got != "missing prompt: say which prompt this entry is for" {
@@ -452,12 +472,12 @@ func TestPromptRule(t *testing.T) {
 	}
 
 	wrongPage := strings.Replace(goodPost, "(https://example.com/challenges/test)*", "(https://elsewhere.example/x)*", 1)
-	f = newFixture(t, goodRules, postFiles(wrongPage))
+	f = newValFixture(t, goodRules, postFiles(wrongPage))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := line(t, out, "missing prompt:"); got != "missing prompt: the submission line names https://elsewhere.example/x, this challenge's page is https://example.com/challenges/test" {
 		t.Fatalf("other page: %q", got)
 	}
-	f = newFixture(t, goodRules, map[string]string{"post.md": strings.Replace(goals, "prompt: goals", "prompt: nope", 1)})
+	f = newValFixture(t, goodRules, map[string]string{"post.md": strings.Replace(goals, "prompt: goals", "prompt: nope", 1)})
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := line(t, out, "missing prompt:"); got != "missing prompt: the front matter names prompt nope, which is not in the rules file" {
 		t.Fatalf("unknown front prompt: %q", got)
@@ -466,7 +486,7 @@ func TestPromptRule(t *testing.T) {
 
 // 9: a title and every tag of the prompt, however the tags are written.
 func TestTagsRule(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := line(t, out, "ok tags:"); got != "ok tags: testchallenge present" {
 		t.Fatalf("good: %q", got)
@@ -479,7 +499,7 @@ func TestTagsRule(t *testing.T) {
 	} {
 		files := goodFiles()
 		files["post.md"] = strings.Replace(goodPost, "title: My Archive\ntags: [testchallenge, showcase]", tc.front, 1)
-		f = newFixture(t, goodRules, files)
+		f = newValFixture(t, goodRules, files)
 		out, code := f.run("2027-01-10T10:00:00Z")
 		if strings.HasPrefix(tc.want, "missing") {
 			wantCode(t, out, code, 1)
@@ -526,19 +546,19 @@ func TestSectionsRule(t *testing.T) {
 		{"only a sub-heading, no text", withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where"), "missing sections: write under ## Code or remove it"},
 		{"a required heading one level deeper", withPost("## How I Built It", "### How I Built It"), "ok sections: 4 required sections filled, 0 optional present"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "sections"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 	// the text under a sub-heading is the section's text for the other rules too
-	f := newFixture(t, goodRules, withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where\nThe repository is [octo/archive](https://git.example/octo/archive)."))
+	f := newValFixture(t, goodRules, withPost("The repository is [octo/archive](https://git.example/octo/archive).", "### Where\nThe repository is [octo/archive](https://git.example/octo/archive)."))
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "code"); got != "ok code: https://git.example/octo/archive" {
 		t.Fatalf("a link under a sub-heading of ## Code: %q", got)
 	}
-	f = newFixture(t, goodRules, postFiles(goalsPost))
+	f = newValFixture(t, goodRules, postFiles(goalsPost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "sections"); got != "ok sections: none required" {
 		t.Fatalf("no required sections: %q", got)
@@ -547,12 +567,12 @@ func TestSectionsRule(t *testing.T) {
 
 // 11: a template comment left in the body is quoted.
 func TestTemplateRule(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "template"); got != "ok template: no template comment left" {
 		t.Fatalf("good: %q", got)
 	}
-	f = newFixture(t, goodRules, withPost("## What I Built\n", "## What I Built\n<!-- Tell us about what you built,\nand what it does -->\n"))
+	f = newValFixture(t, goodRules, withPost("## What I Built\n", "## What I Built\n<!-- Tell us about what you built,\nand what it does -->\n"))
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	if got := ruleLine(t, out, "template"); got != "missing template: <!-- Tell us about what you built, and what it does --> — delete it or replace it with your text" {
@@ -562,24 +582,24 @@ func TestTemplateRule(t *testing.T) {
 
 // 12: one entry per prompt, judged across the sibling folders.
 func TestOneEntryRule(t *testing.T) {
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "one entry per prompt"); got != "ok one entry per prompt: limit 1, no other entry for Build Your Archive" {
 		t.Fatalf("alone: %q", got)
 	}
 	files := goodFiles()
 	files["../second/post.md"] = goodPost
-	f = newFixture(t, goodRules, files)
+	f = newValFixture(t, goodRules, files)
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	if got := ruleLine(t, out, "one entry per prompt"); got != "missing one entry per prompt: second/post.md also names Build Your Archive; only the first entry is judged" {
 		t.Fatalf("second entry: %q", got)
 	}
 	files["../second/post.md"] = goalsPost
-	f = newFixture(t, goodRules, files)
+	f = newValFixture(t, goodRules, files)
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
-	f = newFixture(t, strings.Replace(goodRules, `"entries_max": 1,
+	f = newValFixture(t, strings.Replace(goodRules, `"entries_max": 1,
      "tags": ["testchallenge"],
      "required_sections"`, `"entries_max": 2,
      "tags": ["testchallenge"],
@@ -594,13 +614,13 @@ func TestOneEntryRule(t *testing.T) {
 func TestLinksRule(t *testing.T) {
 	local := "readers cannot open an address of this computer or a local network"
 	noweb := "not a web address (use http:// or https://)"
-	f := newFixture(t, goodRules, goodFiles())
+	f := newValFixture(t, goodRules, goodFiles())
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := ruleLine(t, out, "links"); got != "you must check links: 2 links not opened — run with --online or open each" {
 		t.Fatalf("good: %q", got)
 	}
-	f = newFixture(t, goodRules, withPost("Weekend work with plain HTML.",
+	f = newValFixture(t, goodRules, withPost("Weekend work with plain HTML.",
 		"Weekend work with plain HTML.\n[Local](http://localhost:3000/app)\nhttps://192.168.1.4/admin.\n"+
 			"[Secret](https://admin:pw@example.com/x)\n[Intranet](https://intranet.local/x)\n"+
 			"[Ftp](ftp://example.com/file)\n[Docs](README.md)"))
@@ -617,14 +637,14 @@ func TestLinksRule(t *testing.T) {
 		t.Fatalf("a user name and password of the post are never printed back:\n%s", out)
 	}
 	// an anchor of the post and a mail address have the right form; they are not links to open
-	f = newFixture(t, goodRules, withPost("Weekend work with plain HTML.",
+	f = newValFixture(t, goodRules, withPost("Weekend work with plain HTML.",
 		"Weekend work with plain HTML. See [the demo](#demo) or [write us](mailto:team@example.com)."))
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	if got := ruleLine(t, out, "links"); got != "you must check links: 2 links not opened — run with --online or open each" {
 		t.Fatalf("anchor and mail address:\n got %q", got)
 	}
-	f = newFixture(t, goodRules, postFiles(noLinkPost))
+	f = newValFixture(t, goodRules, postFiles(noLinkPost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "links"); got != "ok links: none" {
 		t.Fatalf("no links (a picture file is not a link): %q", got)
@@ -659,7 +679,7 @@ func TestCodeRule(t *testing.T) {
 		{"one path part only", withPost("The repository is [octo/archive]("+repo+").", "See https://git.example/octo."),
 			"missing code: add a link to your public repository under ## Code"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if strings.Contains(out, "s3cret-pw") {
 			t.Fatalf("%s: a password is never printed:\n%s", tc.name, out)
@@ -668,7 +688,7 @@ func TestCodeRule(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, goodRules, map[string]string{"post.md": goalsPost, "code/README.md": "# Goals\n"})
+	f := newValFixture(t, goodRules, map[string]string{"post.md": goalsPost, "code/README.md": "# Goals\n"})
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " code: ") {
 		t.Fatalf("prompt without public_code: no code line:\n%s", out)
@@ -686,13 +706,13 @@ func TestDemoRule(t *testing.T) {
 		{"nothing", withPost("![The archive page](shot.png)", "Coming soon."), "missing demo: a link to the deployed project, a demo video, or screenshots under ## Demo"},
 		{"no Demo heading, link elsewhere", withPost("## Demo\n![The archive page](shot.png)", ""), "ok demo: a link or a picture under ## Demo"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "demo"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, goodRules, postFiles(goalsPost))
+	f := newValFixture(t, goodRules, postFiles(goalsPost))
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " demo: ") {
 		t.Fatalf("prompt without demo: no demo line:\n%s", out)
@@ -713,18 +733,18 @@ func TestPriorWorkRule(t *testing.T) {
 		{"US spelling", withPost("## Prior work\nBuilt on the archive script from last year.", "## Acknowledgments\nBuilt on the archive script from last year."),
 			"ok prior work: credited under ## Acknowledgments"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "prior work"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": false`, 1), goodFiles())
+	f := newValFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": false`, 1), goodFiles())
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " prior work: ") {
 		t.Fatalf("credit not asked: no prior work line:\n%s", out)
 	}
-	f = newFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": "not found"`, 1), goodFiles())
+	f = newValFixture(t, strings.Replace(goodRules, `"credit_prior_work": true`, `"credit_prior_work": "not found"`, 1), goodFiles())
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "prior work"); got != "you must check prior work: not found — read the rules page" {
 		t.Fatalf("not found: %q", got)
@@ -746,18 +766,18 @@ func TestLanguageRule(t *testing.T) {
 		{"another script", map[string]string{"post.md": russian}, "missing language: the post is not in English; en is the challenge's language"},
 		{"cannot tell", map[string]string{"post.md": latin}, "you must check language: the script cannot tell — read the post yourself"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "language"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	f := newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes", "language": "fr",`, 1), goodFiles())
+	f := newValFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes", "language": "fr",`, 1), goodFiles())
 	out, _ := f.run("2027-01-10T10:00:00Z")
 	if got := ruleLine(t, out, "language"); got != "you must check language: the script checks English only; fr is asked" {
 		t.Fatalf("other language: %q", got)
 	}
-	f = newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes",`, 1), goodFiles())
+	f = newValFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes", "language": "en",`, `"ai_allowed": "yes",`, 1), goodFiles())
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " language: ") {
 		t.Fatalf("no language asked: no line:\n%s", out)
@@ -770,7 +790,7 @@ func TestPrivateRule(t *testing.T) {
 	dirty := "API_KEY = \"" + key + "\"\npassword: \"hunter2hunter2hunter2\"\nmail me: someone@mail.example.org\n"
 	files := goodFiles()
 	files["code/config.py"] = dirty
-	f := newFixture(t, goodRules, files)
+	f := newValFixture(t, goodRules, files)
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	want := "missing private: code/config.py:1 — an API key; code/config.py:2 — a password; code/config.py:3 — an e-mail address" +
@@ -806,7 +826,7 @@ func TestPrivateRule(t *testing.T) {
 		{"a binary file is skipped", map[string]string{"post.md": goodPost, "code/shot.png": "\x89PNG\x00\x10" + key + "\n", "code/README.md": "# Archive\n"},
 			"ok private: nothing found in 2 files"},
 	} {
-		f = newFixture(t, goodRules, tc.files)
+		f = newValFixture(t, goodRules, tc.files)
 		out, _ = f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "private"); got != tc.want {
 			t.Fatalf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
@@ -828,7 +848,7 @@ func TestImagesRule(t *testing.T) {
 		{"html picture with a text", withPost("![The archive page](shot.png)", `<img alt="The archive page" src="https://example.com/s.png">`), "ok images: 1 pictures, each with a text"},
 		{"none", postFiles(noLinkPost), "ok images: none"},
 	} {
-		f := newFixture(t, goodRules, tc.files)
+		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "images"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
@@ -854,7 +874,7 @@ func TestAIRule(t *testing.T) {
 		{"not allowed, none named", "no", goodFiles(), "you must check ai: only you can say that no AI help was used"},
 		{"not found", "not found", goodFiles(), "you must check ai: not found — read the rules page about AI help"},
 	} {
-		f := newFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes"`, `"ai_allowed": "`+tc.allowed+`"`, 1), tc.files)
+		f := newValFixture(t, strings.Replace(goodRules, `"ai_allowed": "yes"`, `"ai_allowed": "`+tc.allowed+`"`, 1), tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
 		if got := ruleLine(t, out, "ai"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
@@ -911,7 +931,7 @@ func TestOnlineLinks(t *testing.T) {
 	defer srv.Close()
 	proxy := []string{"HTTP_PROXY=" + srv.URL, "http_proxy=" + srv.URL, "NO_PROXY=", "no_proxy="}
 
-	f := newFixture(t, onlineRules, postFiles(onlinePost))
+	f := newValFixture(t, onlineRules, postFiles(onlinePost))
 	f.env = proxy
 	out, code := f.run("2027-01-10T10:00:00Z", "--online")
 	wantCode(t, out, code, 0)
@@ -925,7 +945,7 @@ func TestOnlineLinks(t *testing.T) {
 		t.Fatalf("each link once, got %v", st.seen)
 	}
 
-	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f = newValFixture(t, onlineRules, postFiles(onlinePost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if st.asked(page) != 1 || st.asked(repo) != 1 {
 		t.Fatalf("without --online nothing is opened, got %v", st.seen)
@@ -935,7 +955,7 @@ func TestOnlineLinks(t *testing.T) {
 	onlineWithAnchor := goodFiles()
 	onlineWithAnchor["post.md"] = strings.Replace(onlinePost, "Weekend work with plain HTML.",
 		"Weekend work with plain HTML. See [the demo](#demo) or [write us](mailto:team@example.com).", 1)
-	f = newFixture(t, onlineRules, onlineWithAnchor)
+	f = newValFixture(t, onlineRules, onlineWithAnchor)
 	f.env = proxy
 	out, code = f.run("2027-01-10T10:00:00Z", "--online")
 	wantCode(t, out, code, 0)
@@ -947,7 +967,7 @@ func TestOnlineLinks(t *testing.T) {
 	}
 
 	st.status[repo] = 404
-	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f = newValFixture(t, onlineRules, postFiles(onlinePost))
 	f.env = proxy
 	out, code = f.run("2027-01-10T10:00:00Z", "--online")
 	wantCode(t, out, code, 1)
@@ -959,7 +979,7 @@ func TestOnlineLinks(t *testing.T) {
 	}
 
 	st.status[repo] = 302
-	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f = newValFixture(t, onlineRules, postFiles(onlinePost))
 	f.env = proxy
 	out, code = f.run("2027-01-10T10:00:00Z", "--online")
 	wantCode(t, out, code, 0)
@@ -970,7 +990,7 @@ func TestOnlineLinks(t *testing.T) {
 		t.Fatalf("repository redirect: %q", got)
 	}
 
-	f = newFixture(t, onlineRules, postFiles(onlinePost))
+	f = newValFixture(t, onlineRules, postFiles(onlinePost))
 	f.env = []string{"HTTP_PROXY=http://127.0.0.1:1", "http_proxy=http://127.0.0.1:1", "NO_PROXY=", "no_proxy="}
 	out, code = f.run("2027-01-10T10:00:00Z", "--online")
 	wantCode(t, out, code, 1)
@@ -997,7 +1017,7 @@ const finderRules = `{
 
 // The finder's record shape reads the same as the contract's shape.
 func TestFinderRecord(t *testing.T) {
-	f := newFixture(t, finderRules, goodFiles())
+	f := newValFixture(t, finderRules, goodFiles())
 	out, code := f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 0)
 	for prefix, want := range map[string]string{
@@ -1021,7 +1041,7 @@ func TestFinderRecord(t *testing.T) {
 	if !strings.HasPrefix(out, "Test Challenge: https://example.com/challenges/test ; https://example.com/page/test-rules ; https://example.com/page/official-rules — clock: ") {
 		t.Fatalf("first line:\n%s", out)
 	}
-	f = newFixture(t, finderRules, map[string]string{"post.md": goalsPost})
+	f = newValFixture(t, finderRules, map[string]string{"post.md": goalsPost})
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " code: ") || strings.Contains(out, " demo: ") {
 		t.Fatalf("prompt without needs: no code or demo line:\n%s", out)
