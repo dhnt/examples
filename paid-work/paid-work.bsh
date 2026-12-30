@@ -937,12 +937,12 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 		return d.issue(input, team)
 	}
 	link := input
+	var saved receipt
 	if mode == "submit" {
 		raw, err := os.ReadFile(".git/paid-work")
 		if err != nil {
 			return "Run work submit in the folder printed by work start."
 		}
-		var saved receipt
 		if json.Unmarshal(raw, &saved) != nil {
 			return "Cannot read the start receipt."
 		}
@@ -963,15 +963,30 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 	}
 	tag := awardTag(link)
 	proof := receipt{Link: link}
-	// profile show ID reads the resolved card from the service. Never substitute a receipt.
-	docCard := d.read("profile", "show", app.Owner, "--json")
-	if json.Unmarshal([]byte(docCard), &proof.Card) != nil || proof.Card.Cached || proof.Card.Profile.ID != app.Owner || proof.Card.Profile.Card == nil {
-		return "Cannot read the live owner card. Reconnect and check circle visibility."
+	if mode == "submit" {
+		if _, err := time.Parse(time.RFC3339, saved.Seen); err != nil || !saved.matches(app.Owner, tag) {
+			return "Missing or invalid dated start receipt."
+		}
 	}
-	proof.Seen = time.Now().UTC().Format(time.RFC3339)
-	withdrawn := !proof.matches(app.Owner, tag)
-	if withdrawn && mode == "start" {
-		return "Ask the owner to confirm the unchanged award on the circle card."
+	docCard := d.read("profile", "show", app.Owner, "--json")
+	var reason string
+	switch {
+	case docCard == "" && mode == "submit":
+		// A failed lookup alone cannot distinguish a hidden card from a network failure.
+		reason = "Cannot read the live owner card. It may be hidden. If your connection failed, try again. A network error does not establish withdrawal."
+	case json.Unmarshal([]byte(docCard), &proof.Card) != nil || proof.Card.Cached || proof.Card.Profile.ID != app.Owner || proof.Card.Profile.Card == nil:
+		return "Cannot read the live owner card. Reconnect and check circle visibility."
+	default:
+		proof.Seen = time.Now().UTC().Format(time.RFC3339)
+		if !proof.matches(app.Owner, tag) {
+			if mode == "start" {
+				return "Ask the owner to confirm the unchanged award on the circle card."
+			}
+			reason = fmt.Sprintf("The owner withdrew the job (observed %s).", proof.Seen)
+		}
+	}
+	if reason != "" && input != "--after-withdrawal" {
+		return fmt.Sprintf("%s Your work is intact (started %s). To publish anyway run bashy paid-work work submit --after-withdrawal.", reason, saved.Seen)
 	}
 	user := d.read("gh", "api", "user")
 	a.Github = Get(user, "login")
@@ -1008,9 +1023,6 @@ func (d deliveryCLI) deliver(home, mode, input, team string) string {
 		var original receipt
 		if e != nil || json.Unmarshal(saved, &original) != nil || original.Link != link || !original.matches(app.Owner, tag) || original.Seen == "" {
 			return "Unrelated folder or missing award receipt."
-		}
-		if withdrawn && input != "--after-withdrawal" {
-			return fmt.Sprintf("The owner withdrew the job (observed %s, started %s). Your work is intact. To publish anyway run bashy paid-work work submit --after-withdrawal.", proof.Seen, original.Seen)
 		}
 		if git("branch", "--show-current") != branch ||
 			git("remote", "get-url", "upstream") != upstreamURL || git("remote", "get-url", "origin") != original.Fork ||

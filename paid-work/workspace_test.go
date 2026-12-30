@@ -60,7 +60,8 @@ case "$*" in
 "sprint budget show 42 --json") echo "$FAKE_BUDGET" ;;
 "profile show --json") echo "{\"profile\":{\"id\":\"$FAKE_STATE\"}}" ;;
 "profile show owner --json")
- [ "$FAKE_SCENARIO" != offline ] || exit 1
+ [ "$FAKE_SCENARIO" != hidden ] || { echo '404 profile not found' >&2; exit 1; }
+ [ "$FAKE_SCENARIO" != offline ] || { echo 'connection refused' >&2; exit 1; }
  [ "$FAKE_SCENARIO" != cached ] || { echo '{"cached":true,"profile":{"id":"owner","card":{"tags":[]}}}'; exit; }
  echo "{\"profile\":{\"id\":\"owner\",\"card\":{\"tags\":[\"$FAKE_SCENARIO\"]}}}" ;;
 "gh api user") [ ! -f "$HOME/wrong" ] || { echo '{"id":11,"login":"bidder"}'; exit; }; echo '{"id":7,"login":"bidder"}' ;;
@@ -144,7 +145,7 @@ esac
 			}
 		}
 	}
-	for _, r.scenario = range []string{"offline", "cached"} {
+	for _, r.scenario = range []string{"hidden", "offline", "cached"} {
 		if why := start(false); !strings.Contains(why, "live") {
 			t.Fatal("need live card", r.scenario, why)
 		}
@@ -204,8 +205,35 @@ esac
 	run(false, "work", "submit")
 	git(r.dir, "add", "draft")
 	commit(r.dir)
-	r.scenario = "offline"
+	var saved struct{ Seen string }
+	if json.Unmarshal(proof, &saved) != nil || saved.Seen == "" {
+		t.Fatal("missing start time")
+	}
+	for _, r.scenario = range []string{"hidden", "offline"} {
+		out = run(false, "work", "submit")
+		if strings.Contains(out, "withdrew") {
+			t.Fatalf("%s: %s", r.scenario, out)
+		}
+		for _, want := range []string{"live owner card", "hidden", "connection", "try again", saved.Seen, "work is intact", "--after-withdrawal"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s: %s", r.scenario, out)
+			}
+		}
+	}
+	r.scenario = "cached"
 	run(false, "work", "submit", "--after-withdrawal")
+	r.scenario = "hidden"
+	path := dir + "/.git/paid-work"
+	remove(path)
+	run(false, "work", "submit", "--after-withdrawal")
+	for _, invalid := range []string{strings.Replace(string(proof), saved.Seen, "invalid", 1), strings.Replace(string(proof), tag, "other", 1)} {
+		write(path, invalid)
+		run(false, "work", "submit", "--after-withdrawal")
+	}
+	write(path, string(proof))
+	if got, err := os.ReadFile(r.dir + "/draft"); err != nil || string(got) != "keep" {
+		t.Fatal("lost work")
+	}
 	r.scenario = "withdrawn"
 	out = run(false, "work", "submit")
 	if !strings.Contains(out, "withdrew") || !strings.Contains(out, "--after-withdrawal") || !strings.Contains(out, "observed") {
@@ -221,15 +249,13 @@ esac
 	if _, err := os.Stat(r.home + "/pushed"); err != nil {
 		t.Fatal("expected push before interrupted PR")
 	}
-	for i := range 2 {
-		if i == 0 {
-			r.scenario = "withdrawn"
+	for _, r.scenario = range []string{"hidden", "withdrawn", tag} {
+		if r.scenario != tag {
 			out = run(true, "work", "submit", "--after-withdrawal")
 		} else {
-			r.scenario = tag
 			out = run(true, "work", "submit")
 		}
-		if !strings.Contains(out, "https://github.com/org/project/pull/8") {
+		if !strings.Contains(out, "https://github.com/org/project/pull/8") || !strings.Contains(out, "job check") {
 			t.Fatal(out)
 		}
 		commit(r.dir)
