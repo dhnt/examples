@@ -1,0 +1,304 @@
+#!/usr/bin/env -S bashy --bashsharp
+~~~skill as guide
+---
+name: selling-guide
+description: Guide a person with no coding skill, by short conversation, from "I want to sell some things" to a garage-sale store, posts and a QR sheet, and a closed sale. Keywords garage sale, yard sale, sell my things, sell used furniture.
+---
+An assistant drives this skill-script while talking to a person who does
+not code (see TALK.md for the whole example conversation and CONTRACT.md
+for what each step promises). It holds no selling logic of its own: every
+step calls an existing command — `examples/garage-sale` (the shop, its
+catalog, and its `publish-outpost`/`unpublish-outpost` verbs), its
+`sheet.sh` (posting sheets, which itself calls `examples/posting`), and
+`examples/storefront` (daily and closing order reads). One shop at a time,
+always registered as the app named `garage-sale`, same as
+`examples/garage-sale/README.md`. State for one sale lives in one file,
+`DIR/.selling-guide-state.json`, so a new session continues where the last
+one left off.
+
+    selling-guide init DIR [NAME]
+    selling-guide name DIR NAME
+    selling-guide item set DIR ID NAME PRICE_CENTS [CONDITION] [PHOTO_PATH]
+    selling-guide item rm DIR ID
+    selling-guide pickup DIR PLACE HOURS_JSON
+    selling-guide payment DIR OPTIONS_JSON
+    selling-guide preview DIR
+    selling-guide status DIR [--json]
+    selling-guide open DIR
+    selling-guide link DIR
+    selling-guide post DIR facebook|nextdoor item|sale ID_OR_DASH LINK_OR_DASH OUTDIR
+    selling-guide today [--json]
+    selling-guide contractor DIR
+    selling-guide close DIR
+
+`preview` starts a read-only local shop and prints its link. Refresh the
+link after a correction to see the current answers. `init` creates the shop folder with `examples/garage-sale/source.sh` and
+starts the state file. `item set` upserts one catalog item by ID; a photo
+path is copied into the shop's photo folder under the item ID (the shop strips
+metadata when it serves the image). `pickup` and `payment` take the same
+JSON shapes the garage-sale catalog already uses (`hours` and
+`payment_options`); see `examples/payment-options/README.md` for the
+options array. `status` reads the catalog and the state file; it changes
+nothing.
+
+`open`, `link`, `post` and `close` each refuse unless a line reading
+exactly `YES` is given on stdin — nothing is registered, made public,
+prepared for posting, or closed without that explicit yes. `open`
+registers the shop as the shaped app `garage-sale` (`bashy app add`).
+`link` delegates entirely to `bashy garage-sale publish-outpost`: a
+stranger with no dhnt.io account can then open the printed address, no
+login, no further work here (when this computer is not yet linked to an
+account, that command says so in plain words instead of failing, and
+`link_confirmed` is only set once a public address is actually printed).
+`post` delegates to `examples/garage-sale/sheet.sh`, which never sends
+anything — the person always reviews and publishes the sheet themselves;
+a `-` link uses the published address. `close` reports final order
+counts (`bashy storefront orders`), then runs
+`bashy garage-sale unpublish-outpost` so strangers can no longer open the
+shop, and marks the session closed in the state file; it never changes
+stock or payments itself — an order still open or paid-but-not-picked-up
+still needs the shop's own Staff page. When the orders or the catalog
+cannot be read, or when unpublishing fails, `close` fails visibly
+instead: no false "Closed.", no closed state.
+
+`today` reports reserved items without changing anything (delegates to
+`bashy storefront today`).
+
+`contractor` only drafts a job's title, a "done" description and a price
+left for the person to set, naming `examples/paid-work` (the dhnt path)
+and Freelancer.com/Upwork as alternatives; it never creates a job, posts,
+pays, or signs in, and changes nothing. `close` now also reports, from the
+catalog and closed orders, which items sold, which are left over, and the
+total earned, before it unpublishes and marks the state closed.
+~~~
+
+set -eu
+
+PROG=selling-guide
+APP=garage-sale
+BIN=${SELLING_GUIDE_BASHY_BIN:-bashy}
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || { echo "$PROG: cannot locate my own folder." >&2; exit 1; }
+
+fail() { printf '%s: %s\n' "$PROG" "$1" >&2; exit 1; }
+usage() { fail "invalid arguments. Run $PROG --help for the steps and their inputs."; }
+
+case "${1:-}" in
+    --help|--skill|-h) sed -n '/^~~~skill as guide/,/^~~~$/p' "$0" | sed '1d;$d'; exit 0 ;;
+esac
+
+jqw() {
+    # jqw FILTER FILE [jq-arg...] rewrites FILE with FILTER, applied to FILE's own JSON.
+    local filter=$1 file=$2; shift 2
+    local tmp; tmp=$(mktemp "$(dirname -- "$file")/.jqw.XXXXXX") || fail "Could not make a temporary file beside $file."
+    "$BIN" jq "$@" "$filter" "$file" >"$tmp" 2>/dev/null && mv -f "$tmp" "$file" || { rm -f "$tmp"; fail "Could not update $file. Check its JSON and the filter."; }
+}
+
+catalog_file() { printf '%s/cmd/server/catalog.json' "$1"; }
+state_file() { printf '%s/.selling-guide-state.json' "$1"; }
+
+state_read() {
+    [ -f "$(state_file "$1")" ] && cat "$(state_file "$1")" ||
+        printf '{"dir":"%s","app":"","link_confirmed":false,"posts":[],"closed":false}\n' "$1"
+}
+state_write() {
+    local tmp; tmp=$(mktemp "$1/.state.XXXXXX") || fail "Could not write the state file in $1."
+    printf '%s' "$2" >"$tmp" && mv -f "$tmp" "$(state_file "$1")" || { rm -f "$tmp"; fail "Could not save the state file in $1."; }
+}
+state_set() {
+    # state_set DIR FILTER [jq-arg...] applies FILTER to the current state and saves it.
+    local dir=$1 filter=$2; shift 2
+    local out; out=$(state_read "$dir" | "$BIN" jq -c "$@" "$filter") || fail "Could not update the state file in $dir."
+    state_write "$dir" "$out"
+}
+
+confirm() {
+    # confirm WHAT reads one line from stdin; only a bare YES proceeds.
+    local line=
+    IFS= read -r line || :
+    [ "$line" = YES ] || fail "Cancelled: $1 needs a line reading exactly YES on stdin to proceed. Nothing was done."
+}
+
+case "${1:-help}" in
+help|--help|-h)
+    printf '%s\n' 'Usage: selling-guide init DIR [NAME] | name DIR NAME | item set DIR ID NAME PRICE_CENTS [CONDITION] [PHOTO] | item rm DIR ID | pickup DIR PLACE HOURS_JSON | payment DIR OPTIONS_JSON | preview DIR | status DIR [--json] | open DIR | link DIR | post DIR facebook|nextdoor item|sale ID|- LINK|- OUTDIR | today [--json] | contractor DIR | close DIR. Run selling-guide --skill for the full guide.'
+    ;;
+
+init)
+    [ -n "${2:-}" ] || usage
+    dir=$2
+    [ ! -e "$dir" ] || fail "$dir already exists. Choose a new folder."
+    sh "$here/../garage-sale/source.sh" "$dir" || fail "Could not create the shop folder from examples/garage-sale/source.sh."
+    jqw '.items = []' "$(catalog_file "$dir")"
+    if [ -n "${3:-}" ]; then
+        jqw '.name = $n' "$(catalog_file "$dir")" --arg n "$3"
+    fi
+    state_write "$dir" "$("$BIN" jq -cn --arg d "$dir" '{dir:$d, app:"", link_confirmed:false, posts:[], closed:false}')"
+    printf '%s\n' "Created the shop at $dir. Next: selling-guide item set $dir ID NAME PRICE_CENTS."
+    ;;
+
+name)
+    [ $# -eq 3 ] && [ -n "$2" ] && [ -n "$3" ] || usage
+    jqw '.name = $n' "$(catalog_file "$2")" --arg n "$3"
+    printf '%s\n' "Named the sale \"$3\"."
+    ;;
+
+item)
+    case "${2:-}" in
+    set)
+        [ $# -ge 5 ] || usage
+        dir=$3 id=$4 name=$5 price=${6:-} cond=${7:-} photo=${8:-}
+        [[ $id =~ ^[A-Za-z0-9._-]+$ ]] || fail "Use an item ID of letters, digits, dot, dash or underscore, as in lamp."
+        [[ $price =~ ^[0-9]+$ ]] || fail "Give the price in whole cents, as in 2400 for \$24.00."
+        if [ -n "$photo" ]; then
+            case "$photo" in *.jpg|*.jpeg|*.png|*.JPG|*.JPEG|*.PNG) ;; *) fail "Use a JPEG or PNG photo." ;; esac
+            ext=${photo##*.}
+            ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+            base=$id.$ext
+            cp -- "$photo" "$dir/cmd/server/photos/$base" || fail "Could not copy $photo into $dir/cmd/server/photos."
+            photo=$base
+        fi
+        jqw '.items |= (if any(.[]; .id == $id) then map(if .id == $id then . + {name:$name, price_cents:$price} + (if $hascond then {condition:$cond} else {} end) + (if $photo != "" then {photo:$photo} else {} end) else . end) else . + [{id:$id, name:$name, price_cents:$price, condition:$cond, stock:1} + (if $photo != "" then {photo:$photo} else {} end)] end)' \
+            "$(catalog_file "$dir")" --arg id "$id" --arg name "$name" --argjson price "$price" --arg cond "$cond" --arg photo "$photo" --argjson hascond "$([ $# -ge 7 ] && printf true || printf false)"
+        printf '%s\n' "Set $id: $name, \$$(( price / 100 )).$(printf '%02d' $(( price % 100 )))."
+        ;;
+    rm)
+        [ $# -eq 4 ] || usage
+        jqw '.items |= map(select(.id != $id))' "$(catalog_file "$3")" --arg id "$4"
+        printf '%s\n' "Removed $4."
+        ;;
+    *) usage ;;
+    esac
+    ;;
+
+pickup)
+    [ $# -eq 4 ] || usage
+    jqw '.pickup_place = $place | .hours = $hours' "$(catalog_file "$2")" --arg place "$3" --argjson hours "$4"
+    printf '%s\n' "Pickup set: $3."
+    ;;
+
+payment)
+    [ $# -eq 3 ] || usage
+    jqw '.payment_options = $opts' "$(catalog_file "$2")" --argjson opts "$3"
+    printf '%s\n' "Payment options set."
+    ;;
+
+preview)
+    [ $# -eq 2 ] || usage
+    dir=$(CDPATH= cd -- "$2" && pwd) || fail "Shop folder not found."
+    (cd "$here" && "$BIN" go run ./cmd/preview "$BIN" "$here/.." "$dir") || fail "Could not start the preview."
+    ;;
+
+status)
+    [ $# -ge 2 ] || usage
+    dir=$2 json=
+    [ "${3:-}" = --json ] && json=1
+    cat_j=$(cat "$(catalog_file "$dir")" 2>/dev/null) || fail "No shop at $dir yet. Run $PROG init $dir first."
+    state_j=$(state_read "$dir")
+    out=$("$BIN" jq -cn --argjson c "$cat_j" --argjson s "$state_j" '{
+        name: ($c.name // ""), items: ($c.items | length), pickup_place: ($c.pickup_place // ""),
+        hours: ($c.hours // {}), payment_options: (($c.payment_options // []) | length),
+        app: $s.app, link_confirmed: $s.link_confirmed, posts: ($s.posts | length), closed: $s.closed
+    }') || fail "Could not read status for $dir."
+    if [ -n "$json" ]; then
+        printf '%s\n' "$out"
+    else
+        printf '%s\n' "$out" | "$BIN" jq -r '
+            "Sale: \(if .name == "" then "(not named yet)" else .name end)",
+            "Items: \(.items)", "Pickup: \(if .pickup_place == "" then "(not set)" else .pickup_place end)",
+            "Payment options: \(.payment_options)", "Opened: \(if .app == "" then "no" else .app end)",
+            "Link shown: \(.link_confirmed)", "Posts made: \(.posts)", "Closed: \(.closed)"'
+    fi
+    ;;
+
+open)
+    [ $# -eq 2 ] || usage
+    dir=$2
+    confirm "opening the shop so its link can be shown"
+    "$BIN" app add "$APP" --type shaped --source "$dir" --label 'Selling guide' ||
+        fail "Could not register $APP. Run bashy app show $APP to check, then retry."
+    state_set "$dir" '.app = $a' --arg a "$APP"
+    printf '%s\n' "Opened. Next: selling-guide link $dir."
+    ;;
+
+link)
+    [ $# -eq 2 ] || usage
+    dir=$2
+    confirm "making the shop's link public for the person who will share it"
+    pub_out=$("$BIN" --bashsharp "$here/../garage-sale/garage-sale.bsh" publish-outpost 2>&1) ||
+        { printf '%s\n' "$pub_out" >&2; fail "Could not publish the shop. Run bashy garage-sale publish-outpost to check the exact reason above."; }
+    printf '%s\n' "$pub_out"
+    case "$pub_out" in
+        *"For buyers:"*) state_set "$dir" '.link_confirmed = true' ;;
+    esac
+    ;;
+
+post)
+    [ $# -eq 7 ] || usage
+    dir=$2 site=$3 kind=$4 id=$5 link=$6 outdir=${7:-}
+    [[ $site =~ ^(facebook|nextdoor)$ ]] && [[ $kind =~ ^(item|sale)$ ]] || usage
+    confirm "preparing a $site $kind post for the person to review"
+    # Leaves STOREFRONT_URL as the caller set it (or unset): sheet.sh itself
+    # reads live stock only when given that address, and the static catalog
+    # otherwise (examples/garage-sale/README.md, "Leave it unset for an
+    # unopened shop"). A link of "-" uses the published address.
+    POSTING_OWNER=true sh "$here/../garage-sale/sheet.sh" "$dir" "$site" "$kind" "$id" "$link" "$outdir" ||
+        fail "Could not prepare the sheet. Check examples/posting for the exact reason above."
+    state_set "$dir" '.posts += [{site:$s, kind:$k, id:$i, folder:$f}]' --arg s "$site" --arg k "$kind" --arg i "$id" --arg f "$outdir"
+    printf '%s\n' "Prepared in $outdir. Open $outdir/sheet.html to review before the person posts it themselves."
+    ;;
+
+today)
+    json=
+    [ "${2:-}" = --json ] && json=--json
+    "$BIN" --bashsharp "$here/../storefront/storefront.bsh" today --app "$APP" ${json:+--json} ||
+        fail "Could not read today's reservations."
+    ;;
+
+contractor)
+    [ $# -eq 2 ] || usage
+    dir=$2
+    cat_j=$(cat "$(catalog_file "$dir")" 2>/dev/null) || fail "No shop at $dir yet. Run $PROG init $dir first."
+    name=$("$BIN" jq -r '.name // "Garage sale"' <<<"$cat_j")
+    printf '%s\n' \
+        "Draft job for \"$name\" (yours to post, price left to you):" \
+        "  Title: Improve my \"$name\" garage-sale store" \
+        "  Done means: clear photos, clear prices and pickup details, the link opens cleanly on a phone" \
+        "  Price: a small, fixed amount you choose" \
+        "  Where: dhnt (examples/paid-work), or Freelancer.com / Upwork if you'd rather hire there" \
+        "This is only a draft: nothing is posted, paid, or signed in for you."
+    ;;
+
+close)
+    [ $# -eq 2 ] || usage
+    dir=$2
+    confirm "closing the sale"
+    orders=$("$BIN" --bashsharp "$here/../storefront/storefront.bsh" orders --app "$APP" --json 2>/dev/null) ||
+        fail "Could not read orders for $APP. Check them on Staff, then retry $PROG close; the shop was not unpublished and the sale was not marked closed."
+    cat_j=$(cat "$(catalog_file "$dir")" 2>/dev/null) ||
+        fail "Could not read the catalog for $dir. The shop was not unpublished and the sale was not marked closed."
+    summary=$("$BIN" jq -cn --argjson o "$orders" --argjson c "$cat_j" '
+        ($o | map(select(.status == "closed"))) as $closed
+        | ($closed | map(.lines[].id) | unique) as $sold_ids
+        | ($c.items // []) as $items
+        | {
+            sold: ($items | map(select(.id as $i | $sold_ids | index($i))) | map(.name)),
+            left: ($items | map(select(.id as $i | ($sold_ids | index($i)) | not)) | map(.name)),
+            earned_cents: ($closed | map(.total_cents) | add // 0),
+            open: ($o | map(select(.status != "closed")) | length)
+        }') || fail "Could not summarize orders for $dir. The shop was not unpublished and the sale was not marked closed."
+    "$BIN" jq -r '
+        (if (.sold | length) == 0 then "Sold: nothing yet." else "Sold: " + (.sold | join(", ")) + "." end),
+        "Earned: $\((.earned_cents / 100) | floor)." + (("0" + ((.earned_cents % 100) | tostring)) | .[-2:]),
+        (if (.left | length) == 0 then "Left over: nothing." else "Left over: " + (.left | join(", ")) + "." end),
+        "Not yet picked up on Staff: \(.open) order(s)."
+    ' <<<"$summary" ||
+        fail "Could not print the closing report for $dir. The shop was not unpublished and the sale was not marked closed."
+    unpub_out=$("$BIN" --bashsharp "$here/../garage-sale/garage-sale.bsh" unpublish-outpost 2>&1) ||
+        fail "Could not unpublish the shop: ${unpub_out:-no output}. The sale was not marked closed; check bashy garage-sale unpublish-outpost, then retry $PROG close $dir."
+    printf '%s\n' "$unpub_out"
+    state_set "$dir" '.closed = true'
+    printf '%s\n' "Closed. Any order still open or paid-but-not-picked-up needs the shop's own Staff page."
+    ;;
+
+*) usage ;;
+esac

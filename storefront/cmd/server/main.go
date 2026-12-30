@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -581,6 +582,9 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:8090", "listen address")
 	data := flag.String("data", ".storefront", "directory for orders and bookings")
 	dir := flag.String("dir", "", "storefront source directory for site MCP")
+	preview := flag.Bool("preview", false, "read-only preview that reloads the source on each request")
+	previewFD := flag.Uint("preview-fd", 0, "inherited preview listener")
+	previewTemp := flag.String("preview-temp", "", "temporary preview directory to remove on exit")
 	flag.Parse()
 	var source fs.FS = assets
 	if *dir != "" {
@@ -604,6 +608,36 @@ func main() {
 			}
 		}()
 	}
-	server := &http.Server{Addr: *addr, Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second}
+	handler := s.handler()
+	if *preview {
+		if *dir == "" || !strings.HasPrefix(*addr, "127.0.0.1:") {
+			log.Fatal("preview requires a source directory and a loopback address")
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				http.Error(w, "Preview is read-only.", http.StatusMethodNotAllowed)
+				return
+			}
+			current, err := openShop(source, *data, os.Getenv("STOREFRONT_STAFF_PASSCODE"))
+			if err != nil {
+				http.Error(w, "Could not load the shop preview.", http.StatusInternalServerError)
+				return
+			}
+			current.handler().ServeHTTP(w, r)
+		})
+	}
+	server := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	if *preview && *previewFD != 0 {
+		listener, err := net.FileListener(os.NewFile(uintptr(*previewFD), "preview-listener"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *previewTemp != "" {
+			defer os.RemoveAll(*previewTemp)
+		}
+		time.AfterFunc(8*time.Hour, func() { _ = server.Close() })
+		_ = server.Serve(listener)
+		return
+	}
 	log.Fatal(server.ListenAndServe())
 }
