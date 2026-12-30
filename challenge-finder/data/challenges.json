@@ -1,0 +1,61 @@
+[
+  {
+    "name": "DEV New Year Challenge",
+    "site": "dev.to",
+    "what_to_build": "Build Your 2026 Archive: Your mandate is to build a personal archive of your 2026 (Your submission must include a link to a public code repository and a link to your deployed project, a demo video, or screenshots showing your archive in actio…); Write About Your Goals for 2027: Your mandate is to publish a post about your goals for 2027",
+    "end": "January 17, 2027 at 11:59 PM PST",
+    "end_at": "2027-01-17T23:59:00-08:00",
+    "prize": "$1,000 prize pool; Four winners: $100 USD each; Three winners (one per category): $100 USD each; Three winners: $100 USD each",
+    "who_may_enter": "Participants must be 18 years of age or older, and team submissions are not allowed for this challenge. Each submission must be created and published by a single individual.",
+    "ai_help": "Use of AI is allowed as long as all other rules are followed.",
+    "link": "https://dev.to/challenges/new-year-2026-12-30",
+    "date_read": "2026-12-30",
+    "read": "read",
+    "status": "open",
+    "shown": false
+  },
+  {
+    "name": "Monthly MLH × DEV Writing Challenge",
+    "site": "dev.to",
+    "what_to_build": "Build at an MLH hackathon: Create a project at an MLH event; Tell the story on DEV: Publish a post during the current challenge window explaining what you built, how it works, and what you learned",
+    "end": "Each calendar month (Eastern Time)",
+    "prize": "$100 per selected project",
+    "who_may_enter": "Participants who built a project at an MLH event (additional participation terms not yet finalized)",
+    "ai_help": "not found",
+    "link": "https://dev.to/mlh-hackathon",
+    "date_read": "2026-12-30",
+    "read": "read",
+    "status": "open",
+    "shown": false
+  },
+  {
+    "name": "UEC BuildFest Hackathon 2027",
+    "site": "devfolio.co",
+    "what_to_build": "Form a team of 2–4 members under the Open Innovation theme. Submit your Presentation Deck (PPT/PDF), a working MVP/prototype (GitHub repo or live link), and a YouTube demo video showcasing your solution to a real sociological, infrastructural, or economic cha…",
+    "end": "2027-01-15 23:59 IST (Asia/Calcutta); registration closes 2027-01-03 23:59 IST",
+    "end_at": "2027-01-15T23:59:00+05:30",
+    "prize": "Prize pool \u0026 partner track rewards; Developer tool credits \u0026 swags; Official verifiable digital certificates powered by Give My Certificate (exact cash amount not found)",
+    "who_may_enter": "Teams of 2 to 4; Open to all undergraduate and postgraduate college students.",
+    "ai_help": "AI-assisted development tools are permitted as development aids, subject to the event's responsible-use requirements.",
+    "link": "https://uec-buildfest.devfolio.co/overview",
+    "date_read": "2026-12-30",
+    "read": "read",
+    "status": "open",
+    "shown": false
+  },
+  {
+    "name": "SKYVEX'27",
+    "site": "devfolio.co",
+    "what_to_build": "SKYVEX'26 is an online hackathon organized by student council TIT (Technocrats Institute of Technology). It brings teams together for an online coding challenge.",
+    "end": "2027-01-10 00:00 IST (Asia/Calcutta)",
+    "end_at": "2027-01-10T00:00:00+05:30",
+    "prize": "100,000 INR",
+    "who_may_enter": "Teams of 2 to 4",
+    "ai_help": "not found",
+    "link": "https://skyvex.devfolio.co/overview",
+    "date_read": "2026-12-30",
+    "read": "read",
+    "status": "open",
+    "shown": false
+  }
+]

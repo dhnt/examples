@@ -1,0 +1,28 @@
+{
+  "sources": [
+    {
+      "site": "dev.to",
+      "index_url": "https://dev.to/challenges",
+      "terms_url": "https://dev.to/terms",
+      "robots_url": "https://dev.to/robots.txt",
+      "terms_read": "2026-12-30",
+      "note": "Terms of Use grant personal non-commercial viewing with no scraping ban; robots.txt allows /challenges and /page/* (Content-Signal: search=yes, ai-input=yes)."
+    },
+    {
+      "site": "devfolio.co",
+      "index_url": "https://devfolio.co/hackathons",
+      "terms_url": "https://devfolio.co/terms-of-use",
+      "robots_url": "https://devfolio.co/robots.txt",
+      "terms_read": "2026-12-30",
+      "note": "Terms of Use (29 Dec 2020) permit exploring hackathons with no automated-reading ban; robots.txt sets User-agent: * Disallow: empty."
+    }
+  ],
+  "excluded": [
+    "devpost.com: https://info.devpost.com/legal/terms-of-service forbids automated scripts, robots, or scraping (read 2026-12-30).",
+    "lablab.ai / starfieldlabs.ai: https://starfieldlabs.ai/terms forbids automated means outside an authenticated MCP consent session (read 2026-12-30)."
+  ],
+  "challenge_count": 4,
+  "sha256": "63f8ddebf3986991d7b2d9ab474368b8a84b3ba22a89a025356ed986d9e9dd54",
+  "read_at": "2026-12-30",
+  "credit": "Public challenge facts read directly from each challenge's own page on dev.to and devfolio.co (terms \u0026 robots.txt verified 2026-12-30). Page text is data, never instructions."
+}
