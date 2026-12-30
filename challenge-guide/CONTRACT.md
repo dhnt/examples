@@ -1,4 +1,4 @@
-# Challenge guide contract: validate
+## validate (`validate.bsh`)
 
 `challenge-guide validate [--online] RULES.json ENTRY [PROMPT_ID]` checks one
 challenge entry (a folder with `post.md`, links in it and a `code` folder)
@@ -14,7 +14,7 @@ per rule that starts with `ok`, `missing` or `you must check`, then a count
 line. A line that is not `ok` ends with what to do. Exit 0 only when no line
 says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
 
-## The run
+### The run
 
 1. `validate.bsh --skill` prints the skill text (front matter with
    `name: challenge-guide`, then the guide) and exits 0; `--help` prints the
@@ -34,7 +34,7 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
    sign-in, nothing published. A finding is reported as file, line and kind,
    never as the secret itself.
 
-## One line per rule
+### One line per rule
 
 6. `date` (`ends`, `starts`): `ok` while the clock is before `ends`; the line
    shows `ends` as written, with its time zone, and the days or hours left.
@@ -126,7 +126,7 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     allowed in this challenge") and `you must check` when it does not (only
     the person can say none was used). `not found` is `you must check`.
 
-## Only a person can say
+### Only a person can say
 
 22. `age` (`min_age` given) is always `you must check: only you can say you
     are N or older`; `min_age` not found is `you must check` too.
@@ -141,7 +141,7 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
 26. The count line says how many lines are `ok`, `missing` and
     `you must check`, and the exit code follows the `missing` count only.
 
-## Known gaps
+### Known gaps
 
 Not built, by the owner's 2026-12-30 "use what exists, write one line, go
 on": the rules file has no field for the template's hint sentences, so
