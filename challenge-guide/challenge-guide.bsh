@@ -1,0 +1,49 @@
+#!/usr/bin/env -S bashy --bashsharp
+# One body, two orientations: executable Bash# skill-script and its standalone Go engine.
+
+~~~skill as guide
+---
+name: challenge-guide
+description: Guide an individual or a team through entering an online AI or coding challenge in nine fixed stages (rules, idea, plan, build, demo, write, validate, submit, look back) with one small resumable state file per challenge. Starts existing bashy collaboration and media examples in place without copying them, gates Submit on a passing entry validator, and stops before Submit so only the person signs in, accepts terms, and publishes.
+metadata:
+  requires: "has=bashy"
+---
+# challenge-guide — nine stages from challenge rules to a validated entry
+
+```sh
+bashy challenge-guide init --rules challenges/dev-new-year-2026/rules.json
+bashy challenge-guide status
+bashy challenge-guide next
+```
+
+- **Nine fixed stages (`stages.md`):**
+  1. `rules` — read `rules.json` (`challenge-rules-1`), check 30-day freshness and deadline, auto-select `alone` when teams are barred, confirm person eligibility (`rules confirm`).
+  2. `idea` — `alone`: up to 3 scored pitches, person picks one (`idea propose`, `idea choose`); `team`: private ideas, simultaneous reveal, 3-vote rounds with automatic tie runoff (`idea reveal`, `idea vote`, `idea close-vote`, `idea confirm`), backed by `brainstorm` and `whiteboard`.
+  3. `plan` — own ready date before the official close, fallback cuts, team roles, and `remind.bsh` / `.ics` calendar reminders (`plan set`).
+  4. `build` — verify `LICENSE`, `README.md`, first commit inside `starts..ends`, fresh-clone check, prior-work credits, and secret/privacy scan (`build check`).
+  5. `demo` — person approves rough draft first (`--rough-approved`), uses `film`, `video`, `demo-queue`, or `founder-bootcamp` `deck`/`demo` (`demo set`).
+  6. `write` — scaffold `entry/post.md` from `rules.json` without HTML comment leftovers (`write init`); person edits prose in own voice (`write done`).
+  7. `validate` — run `validate.bsh` against `rules.json` and `entry/`, binding the result to `post.md` SHA-256 and git `HEAD` (`validate`, `confirm-person`).
+  8. `submit` — **never offered before validation passes and person checks are confirmed**; stops before Submit so only the person signs in, accepts terms, and publishes, then records the link (`record-submitted`).
+  9. `look back` — record lessons, guide repairs, and a `kb` note while keeping the winners-day reminder (`look-back`).
+- **Existing examples started, never copied:** `challenge-guide tools`, `team-setup`, `team-backup`, and `launch TOOL [ARGS...]` run `challenge-finder`, `brainstorm`, `whiteboard`, `film`, `video`, `demo-queue`, `founder-bootcamp`, `remind`, and `validate` in place.
+~~~
+
+set -euo pipefail
+unset BASHY_ADAPTER_EXEC
+export BASHY_HINTS=off
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export CHALLENGE_GUIDE_HOME="${CHALLENGE_GUIDE_HOME:-$here}"
+ext=; [[ ${OS:-} == Windows_NT || ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && ext=.exe
+bin="${BASHY_ADAPTER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/bashy/adapters}/examples/challenge-guide$ext"
+stale=false
+[[ -x "$bin" ]] || stale=true
+for src in "$here"/*.go "$here"/cmd/challenge-guide/*.go "$here/go.mod" "$here/go.sum"; do
+  [[ -e "$src" && "$src" -nt "$bin" ]] && stale=true
+done
+if [[ $stale == true ]]; then
+  mkdir -p "${bin%/*}"
+  run_go() { if command -v go >/dev/null 2>&1; then go "$@"; else BASHY_ADAPTER_INPROC=1 "${BASHY_SELF:-bashy}" go "$@"; fi; }
+  (cd "$here" && GOWORK=off CGO_ENABLED=0 run_go build -buildvcs=false -trimpath -o "$bin.tmp.$$" ./cmd/challenge-guide && { mv -f "$bin.tmp.$$" "$bin" || { rm -f "$bin.tmp.$$"; [[ -x "$bin" ]]; }; })
+fi
+exec "$bin" "$@"

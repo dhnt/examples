@@ -1,0 +1,55 @@
+{
+  "schema": "challenge-rules-1",
+  "name": "Civic Data Open Hackathon 2027",
+  "site": "devfolio.co",
+  "url": "https://civic-open-example.devfolio.co/overview",
+  "rules_urls": [
+    "https://civic-open-example.devfolio.co/rules"
+  ],
+  "read_on": "2026-12-30",
+  "starts": "2026-12-28T00:00:00Z",
+  "ends": "2027-01-20T23:59:00Z",
+  "winners_on": "2027-01-31",
+  "team": "yes",
+  "min_age": "not found",
+  "ai_allowed": "yes",
+  "language": "en",
+  "prompts": [
+    {
+      "id": "open-civic-track",
+      "title": "Open Civic Innovation",
+      "entries_max": 1,
+      "tags": [
+        "civichack2027"
+      ],
+      "required_sections": [
+        "What I Built",
+        "Demo",
+        "Code",
+        "How I Built It"
+      ],
+      "optional_sections": [],
+      "needs": [
+        "public_code",
+        "demo"
+      ],
+      "judging": [
+        "Impact",
+        "Technical Execution",
+        "Presentation"
+      ]
+    }
+  ],
+  "prizes": [
+    {
+      "what": "First place team award",
+      "amount": 1500,
+      "currency": "USD",
+      "count": 1
+    }
+  ],
+  "credit_prior_work": true,
+  "notes": [
+    "Teams of 2 to 4 participants may submit one shared project and demo video."
+  ]
+}
