@@ -1,0 +1,94 @@
+{
+  "schema": "challenge-rules-1",
+  "name": "DEV New Year Challenge",
+  "site": "dev.to",
+  "url": "https://dev.to/challenges/new-year-2026-12-30",
+  "rules_urls": [
+    "https://dev.to/page/new-year-2026-12-30-contest-rules",
+    "https://dev.to/page/official-hackathon-rules"
+  ],
+  "read_on": "2026-12-30",
+  "starts": "2026-12-30T09:00:00-08:00",
+  "ends": "2027-01-17T23:59:00-08:00",
+  "winners_on": "2027-01-28",
+  "team": "no",
+  "min_age": 18,
+  "ai_allowed": "yes",
+  "language": "en",
+  "prompts": [
+    {
+      "id": "build-your-2026-archive",
+      "title": "Build Your 2026 Archive",
+      "entries_max": 1,
+      "tags": [
+        "newyearchallenge"
+      ],
+      "required_sections": [
+        "What I Built",
+        "Demo",
+        "Code",
+        "How I Built It"
+      ],
+      "optional_sections": [
+        "Prize Categories"
+      ],
+      "needs": [
+        "public_code",
+        "demo"
+      ],
+      "judging": [
+        "Creativity",
+        "Technical Execution",
+        "Writing Quality",
+        "Use of Prize Category Technology (optional: Best Use of Snowflake, Best Use of Solana, Best Use of Google AI)"
+      ]
+    },
+    {
+      "id": "write-about-your-goals-for-2027",
+      "title": "Write About Your Goals for 2027",
+      "entries_max": 1,
+      "tags": [
+        "newyearchallenge"
+      ],
+      "required_sections": [],
+      "optional_sections": [],
+      "needs": [],
+      "judging": [
+        "Writing Quality",
+        "Authenticity",
+        "Inspiration"
+      ]
+    }
+  ],
+  "prizes": [
+    {
+      "what": "Build Your 2026 Archive overall winner (plus 6-month DEV++ and badge)",
+      "amount": "100",
+      "currency": "USD",
+      "count": 4
+    },
+    {
+      "what": "Build Your 2026 Archive prize category winner: Best Use of Snowflake, Solana, or Google AI (plus 6-month DEV++ and badge)",
+      "amount": "100",
+      "currency": "USD",
+      "count": 3
+    },
+    {
+      "what": "Write About Your Goals for 2027 winner (plus 6-month DEV++ and badge)",
+      "amount": "100",
+      "currency": "USD",
+      "count": 3
+    }
+  ],
+  "credit_prior_work": true,
+  "notes": [
+    "Official Rules (https://dev.to/page/official-hackathon-rules) govern over Contest Rules and the Challenge Page.",
+    "Development of the Entry must start during, and not prior to, the Entry Period (on or after 2026-12-30T09:00:00-08:00).",
+    "Team submissions are not allowed; each submission must be created and published by a single individual 18 or older.",
+    "One entry per prompt; each entry is eligible for only one prompt (only the first submitted entry to a prompt counts); maximum one prize per individual.",
+    "Prize categories (Snowflake, Solana, Google AI) apply only to Build Your 2026 Archive entries.",
+    "Non-English submissions may earn a completion badge but are not eligible for cash prizes.",
+    "Tiebreaker is the highest number of positive reactions on the DEV submission post.",
+    "Official Rules exclude 19 jurisdictions (Afghanistan, Belarus, Brazil, Central African Republic, Cuba, Equatorial Guinea, Iran, Iraq, Kosovo, Libya, Myanmar, North Korea, Russia, South Sudan, Sudan, Syria, Tanzania, Venezuela, Yemen) and require employer-policy compliance and a perpetual promotional licence to Sponsor Major League Hacking PBC Inc."
+  ]
+}
