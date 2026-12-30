@@ -22,7 +22,7 @@ Get the commands and register them:
 
     git clone https://github.com/dhnt/examples.git
     cd examples
-    sh paid-work/register.sh
+    bashy paid-work/register.sh
     bashy paid-work --help
 
 A **team** is the owner's public group where the job appears. A **circle**

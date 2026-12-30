@@ -13,8 +13,8 @@ The owner posts a small job, the contractor delivers a pull request from their o
 
 On each side, register the commands from a checkout of this repository:
 
-    sh paid-work/register.sh
-    sh paypal/register.sh
+    bashy paid-work/register.sh
+    bashy paypal/register.sh
     bashy paid-work --help
 
 ## Owner: prepare the project

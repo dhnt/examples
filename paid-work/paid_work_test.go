@@ -308,3 +308,38 @@ func TestPaidWorkSelfOnly(t *testing.T) {
 	}
 	r.checkCalls("sprint\tbudget\tshow\t926\t--json", "sprint\tbudget\tbid\t926\t--by\tsomeone-else\t--amount\t600\t--venue\tdirectory\t--ref\taward-c8bcedcddedd\t--dry-run", "sprint\tbudget\tshow\t926\t--json")
 }
+
+func TestContractorRegistration(t *testing.T) {
+	page, err := os.ReadFile("CONTRACTOR.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, err := buildBashy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(page)) {
+		args := strings.Fields(line)
+		if len(args) != 2 || args[1] != "paid-work/register.sh" {
+			continue
+		}
+		if args[0] != "bashy" {
+			t.Fatalf("registration must use bashy for portability: %s", line)
+		}
+		home := t.TempDir()
+		cmd := exec.Command(bin, args[1])
+		cmd.Dir = ".."
+		cmd.Env = []string{
+			"PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"HOME=" + home, "BASHY_HOME=" + filepath.Join(home, ".bashy"),
+			"BASHY_FLEET_DIR=" + filepath.Join(home, "fleet"),
+			"BASHY_APPS_DIR=" + filepath.Join(home, "apps"), "BASHY_APPS_PATH=",
+			"TMPDIR=" + home,
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s failed: %v\n%s", strings.TrimSpace(line), err, out)
+		}
+		return
+	}
+	t.Fatal("missing registration command in CONTRACTOR.md")
+}
