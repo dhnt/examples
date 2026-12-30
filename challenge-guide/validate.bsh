@@ -764,7 +764,7 @@ func linkLines(p post, online bool) []finding {
 			continue // a picture file beside post.md is not a link (rule 20)
 		}
 		if why := linkProblem(l.target); why != "" {
-			bad = append(bad, l.target+" — "+why)
+			bad = append(bad, redacted(l.target)+" — "+why)
 			continue
 		}
 		good = append(good, l)
@@ -864,6 +864,16 @@ func gitValue(s string) string {
 	return strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "=")), `"`)
 }
 
+// redacted prints an address without its user name and password.
+func redacted(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return s
+	}
+	u.User = nil
+	return u.String()
+}
+
 // sameRepo says whether two addresses name one repository.
 func sameRepo(a, b string) bool {
 	norm := func(s string) string {
@@ -907,7 +917,7 @@ func codeLines(rules, chosen map[string]any, p post, entryDir string, online boo
 		}
 	}
 	if origin, ok := gitOrigin(filepath.Join(entryDir, "code")); ok && !sameRepo(origin, repo) {
-		return []finding{{"missing", "code", "the code folder pushes to " + origin + ", the post names " + repo + " — make them the same"}}
+		return []finding{{"missing", "code", "the code folder pushes to " + redacted(origin) + ", the post names " + repo + " — make them the same"}}
 	}
 	return []finding{{"ok", "code", repo}}
 }

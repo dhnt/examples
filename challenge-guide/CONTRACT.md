@@ -82,14 +82,16 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     `ok` when every link answers 2xx or 3xx; `missing` otherwise, naming
     each link with its status or "no answer". A post without links is `ok`.
 15. `code` (`needs` has `public_code`): `ok` when the `Code` section (else
-    the whole post) has a link of the form `https://host/owner/repository`
-    (more path parts allowed, as `/tree/…`); `missing` when it has none
-    ("add a link to your public repository under ## Code"). With
-    `--online` the repository link must answer 2xx: 4xx is `missing` ("the
-    repository is not public or the link is wrong"), a redirect that ends
-    elsewhere is `you must check` ("open it in a private browser window").
-    A `code` folder that is a git repository with an `origin` must push to
-    the same address the post names: another address is `missing`.
+    the whole post) has a web link (`http://` or `https://`) of the form
+    `host/owner/repository` (more path parts allowed, as `/tree/…`);
+    `missing` when it has none ("add a link to your public repository
+    under ## Code"). With `--online` the repository link must answer 2xx:
+    4xx is `missing` ("the repository is not public or the link is
+    wrong"), a redirect that ends elsewhere is `you must check` ("open it
+    in a private browser window"). A `code` folder that is a git
+    repository with an `origin` must push to the same address the post
+    names: another address is `missing`. An address is printed without its
+    user name and password (rule 13's lines too); the compare ignores them.
 16. `demo` (`needs` has `demo`): `ok` when the `Demo` section (else the
     whole post) has a link or an image; `missing` otherwise ("a link to the
     deployed project, a demo video, or screenshots under ## Demo").

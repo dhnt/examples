@@ -572,11 +572,14 @@ func TestLinksRule(t *testing.T) {
 	out, code = f.run("2027-01-10T10:00:00Z")
 	wantCode(t, out, code, 1)
 	want := "missing links: http://localhost:3000/app — " + local + "; https://192.168.1.4/admin — " + local +
-		"; https://admin:pw@example.com/x — it carries a user name and password; remove them" +
+		"; https://example.com/x — it carries a user name and password; remove them" +
 		"; https://intranet.local/x — " + local + "; ftp://example.com/file — " + noweb + "; README.md — " + noweb +
 		"; 2 more not opened (run with --online)"
 	if got := ruleLine(t, out, "links"); got != want {
 		t.Fatalf("bad links:\n got %q\nwant %q", got, want)
+	}
+	if strings.Contains(out, "admin:pw") {
+		t.Fatalf("a user name and password of the post are never printed back:\n%s", out)
 	}
 	f = newFixture(t, goodRules, postFiles(noLinkPost))
 	out, _ = f.run("2027-01-10T10:00:00Z")
@@ -605,6 +608,9 @@ func TestCodeRule(t *testing.T) {
 		{"same address", withCode("git@git.example:octo/archive.git"), "ok code: " + repo},
 		{"another address", withCode("https://other.example/octo/archive"),
 			"missing code: the code folder pushes to https://other.example/octo/archive, the post names " + repo + " — make them the same"},
+		{"same address with a password", withCode("https://deployer:s3cret-pw@git.example/octo/archive"), "ok code: " + repo},
+		{"another address with a password", withCode("https://deployer:s3cret-pw@other.example/octo/archive"),
+			"missing code: the code folder pushes to https://other.example/octo/archive, the post names " + repo + " — make them the same"},
 		{"no link under Code", withPost("The repository is [octo/archive]("+repo+").", "Coming soon."),
 			"missing code: add a link to your public repository under ## Code"},
 		{"one path part only", withPost("The repository is [octo/archive]("+repo+").", "See https://git.example/octo."),
@@ -612,6 +618,9 @@ func TestCodeRule(t *testing.T) {
 	} {
 		f := newFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
+		if strings.Contains(out, "s3cret-pw") {
+			t.Fatalf("%s: a password is never printed:\n%s", tc.name, out)
+		}
 		if got := ruleLine(t, out, "code"); got != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
