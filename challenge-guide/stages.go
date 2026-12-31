@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -108,9 +109,63 @@ func IsGitRepoDirty(dir string) (isGit bool, dirty bool, err error) {
 var (
 	reHomePath = regexp.MustCompile(`(?:/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+)`)
 	reEmail    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})`)
-	reToken    = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|xox[baprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
-	reSecretKV = regexp.MustCompile(`(?i)\b(?:secret|token|password|passwd|api[_ -]?key|access[_ -]?key)\b\s*[:=]\s*["']?([A-Za-z0-9/+_\-=]{16,})`)
+	// reSecretKV captures the keyword (group 1, looked up in settingKind)
+	// and the value (group 2, checked against isPlaceholderValue).
+	reSecretKV = regexp.MustCompile(`(?i)\b(secret|token|password|passwd|api[_ -]?key|access[_ -]?key)\b\s*[:=]\s*["']?([A-Za-z0-9/+_\-=]{16,})`)
 )
+
+// knownKeyKinds are token shapes in common services — the same patterns
+// and kind names validate.bsh's knownKeys uses, so the two scanners name
+// the same finding the same way (CONTRACT.md: "a mark honored by one is
+// honored by the other").
+var knownKeyKinds = []struct {
+	re   *regexp.Regexp
+	kind string
+}{
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "an access key"},
+	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}`), "a token"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{22,}`), "a token"},
+	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "a token"},
+	{regexp.MustCompile(`AIza[0-9A-Za-z_-]{35}`), "an API key"},
+	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`), "a token"},
+	{regexp.MustCompile(`\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b`), "a token"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "a token"},
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "a private key"},
+}
+
+// settingKind maps reSecretKV's keyword (group 1, lowercased) to the kind
+// name validate.bsh's settingKind uses for the same keyword.
+var settingKind = map[string]string{"secret": "a secret", "token": "a token", "password": "a password", "passwd": "a password",
+	"apikey": "an API key", "api_key": "an API key", "api key": "an API key", "api-key": "an API key",
+	"accesskey": "an access key", "access_key": "an access key", "access key": "an access key", "access-key": "an access key"}
+
+// secretKinds names every secret a line sets — the same logic
+// validate.bsh's secretKinds uses — so a placeholder match of one shape
+// never hides a real one of the same or another shape later on the line.
+func secretKinds(line string) []string {
+	seen := map[string]bool{}
+	var kinds []string
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			kinds = append(kinds, k)
+		}
+	}
+	for _, k := range knownKeyKinds {
+		for _, m := range k.re.FindAllString(line, -1) {
+			if !isPlaceholderValue(m) {
+				add(k.kind)
+				break
+			}
+		}
+	}
+	for _, m := range reSecretKV.FindAllStringSubmatch(line, -1) {
+		if !isPlaceholderValue(m[2]) {
+			add(settingKind[strings.ToLower(m[1])])
+		}
+	}
+	return kinds
+}
 
 func isSecretFileName(base string) bool {
 	low := strings.ToLower(base)
@@ -136,41 +191,165 @@ func isPlaceholderValue(v string) bool {
 	return false
 }
 
-// ScanPrivateFindings checks a directory or file for secret files, tokens, home paths, and non-example emails.
-// Findings report relative file, line, and kind — never the secret value itself.
-func ScanPrivateFindings(root string) ([]string, error) {
-	var findings []string
+// PrivateFinding is one private/secret finding: file, line and kind, never
+// the thing itself. Hash binds it to a person's review mark in
+// ENTRY/private-reviewed.json — the line's exact text, or for a whole-file
+// finding, a hash of the file's own contents, so editing it (not just
+// renaming it) asks again.
+type PrivateFinding struct {
+	File string
+	Line int
+	Kind string
+	Hash string
+}
+
+func (f PrivateFinding) String() string {
+	return fmt.Sprintf("%s:%d: %s", f.File, f.Line, f.Kind)
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// relError turns a failed path lookup's own error message into one naming
+// the path inside the entry, not the absolute one the standard library
+// put there.
+func relError(err error, abs, rel string) string {
+	return strings.Replace(err.Error(), abs, rel, 1)
+}
+
+// privateReviewKey is the key a review mark and a finding are compared by:
+// file, line, kind and a hash of the exact text, so marking one kind on a
+// line never hides a different kind on the same line.
+func privateReviewKey(file string, line int, kind, hash string) string {
+	return fmt.Sprintf("%s|%d|%s|%s", file, line, kind, hash)
+}
+
+// ReviewedMark is one note in ENTRY/private-reviewed.json that a person (an
+// agent may only propose it) reviewed a finding and found it made up,
+// bound to its file, line, kind and a hash of its exact text.
+type ReviewedMark struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Kind      string `json:"kind"`
+	Hash      string `json:"hash"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// ConfirmedPrivateReviews reads entryDir/private-reviewed.json, if
+// present, and returns the set of person-confirmed (file, line, kind,
+// hash) keys. A missing file is not an error; one that exists but cannot
+// be read or parsed is, so the caller can say so instead of silently
+// treating every mark as missing.
+func ConfirmedPrivateReviews(entryDir string) (map[string]bool, error) {
+	out := map[string]bool{}
+	path := filepath.Join(entryDir, "private-reviewed.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return out, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	var doc struct {
+		Entries []ReviewedMark `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return out, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	for _, e := range doc.Entries {
+		if e.Confirmed {
+			out[privateReviewKey(e.File, e.Line, e.Kind, e.Hash)] = true
+		}
+	}
+	return out, nil
+}
+
+// maxScanFiles and maxScanBytes bound one scan: beyond either, the walk
+// stops there and is named too large to check safely, never left looking
+// ok. var, not const, only so a test can lower them over a small folder.
+var (
+	maxScanFiles       = 20000
+	maxScanBytes int64 = 200 * 1024 * 1024
+)
+
+// skipTreeDirs are folders a scan never enters, shared by scanPrivate and
+// ComputeEntryTreeSHA256's own walk.
+var skipTreeDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "build": true, ".cache": true}
+
+// scanPrivate checks a directory or file for secret files, tokens, home
+// paths, and non-example emails. Findings report relative file, line, and
+// kind — never the secret value itself. No link under root is ever
+// followed: one that resolves inside root is named "a link, not read",
+// one that resolves outside it (or cannot be resolved at all) "a link
+// outside the entry" — skipTopLinks names root's own top-level links
+// already followed elsewhere (the entry's own `code` link), so those are
+// not named again here. A file or folder that cannot be read is named
+// "cannot be read (...)", never passed over in silence.
+func scanPrivate(root string, skipTopLinks map[string]bool) ([]PrivateFinding, error) {
+	var findings []PrivateFinding
+	visited := 0
+	var bytesRead int64
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
 		if walkErr != nil {
-			return walkErr
+			findings = append(findings, PrivateFinding{rel, 0, "cannot be read (" + relError(walkErr, path, rel) + ")", sha256Hex(rel)})
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		visited++
+		if visited > maxScanFiles {
+			findings = append(findings, PrivateFinding{".", 0, fmt.Sprintf("too large to check safely (over %d files)", maxScanFiles), "limit"})
+			return filepath.SkipAll
 		}
 		name := d.Name()
 		if d.IsDir() {
-			switch name {
-			case ".git", "node_modules", "vendor", "build", ".cache":
+			if skipTreeDirs[name] {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
+			if skipTopLinks[name] && filepath.Dir(path) == root {
+				return nil
+			}
+			kind := "a link, not read"
+			target, terr := filepath.EvalSymlinks(path)
+			relToRoot, terr2 := filepath.Rel(root, target)
+			if terr != nil || terr2 != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
+				kind = "a link outside the entry"
+			}
+			findings = append(findings, PrivateFinding{rel, 0, kind, sha256Hex(rel)})
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			rel = name
-		}
-		rel = filepath.ToSlash(rel)
 		if isSecretFileName(name) {
-			findings = append(findings, fmt.Sprintf("%s:1: secret file (%s)", rel, name))
+			content := rel
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				content = string(b)
+			}
+			findings = append(findings, PrivateFinding{rel, 0, "a secret file", sha256Hex(content)})
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil || info.Size() > 2*1024*1024 {
+		info, ierr := d.Info()
+		if ierr != nil || info.Size() > 2*1024*1024 {
 			return nil
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		data, derr := os.ReadFile(path)
+		if derr != nil {
+			findings = append(findings, PrivateFinding{rel, 0, "cannot be read (" + relError(derr, path, rel) + ")", sha256Hex(rel)})
 			return nil
+		}
+		bytesRead += int64(len(data))
+		if bytesRead > maxScanBytes {
+			findings = append(findings, PrivateFinding{".", 0, fmt.Sprintf("too large to check safely (over %d MB read)", maxScanBytes/(1024*1024)), "limit"})
+			return filepath.SkipAll
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
 			return nil
@@ -178,15 +357,13 @@ func ScanPrivateFindings(root string) ([]string, error) {
 		lines := strings.Split(string(data), "\n")
 		for idx, line := range lines {
 			lineNo := idx + 1
-			if reToken.MatchString(line) {
-				findings = append(findings, fmt.Sprintf("%s:%d: secret key or token", rel, lineNo))
-			} else if m := reSecretKV.FindStringSubmatch(line); len(m) == 2 && !isPlaceholderValue(m[1]) {
-				findings = append(findings, fmt.Sprintf("%s:%d: secret assignment", rel, lineNo))
+			for _, kind := range secretKinds(line) {
+				findings = append(findings, PrivateFinding{rel, lineNo, kind, sha256Hex(line)})
 			}
 			if hm := reHomePath.FindString(line); hm != "" {
 				low := strings.ToLower(hm)
 				if !strings.HasPrefix(low, "/home/runner") && !strings.HasPrefix(low, "/home/app") {
-					findings = append(findings, fmt.Sprintf("%s:%d: home directory path", rel, lineNo))
+					findings = append(findings, PrivateFinding{rel, lineNo, "a home path", sha256Hex(line)})
 				}
 			}
 			for _, em := range reEmail.FindAllStringSubmatch(line, -1) {
@@ -194,7 +371,8 @@ func ScanPrivateFindings(root string) ([]string, error) {
 				if dom == "example.com" || dom == "example.org" || dom == "example.net" || strings.HasSuffix(dom, ".invalid") || dom == "invalid" {
 					continue
 				}
-				findings = append(findings, fmt.Sprintf("%s:%d: e-mail address", rel, lineNo))
+				findings = append(findings, PrivateFinding{rel, lineNo, "an e-mail address", sha256Hex(line)})
+				break
 			}
 			if len(findings) >= 10 {
 				return nil
@@ -205,12 +383,28 @@ func ScanPrivateFindings(root string) ([]string, error) {
 	return findings, err
 }
 
-// ScanEntryPrivateFindings scans entryDir (including post.md) and also scans entry/code
-// when entry/code is a symlink or when repoDir is separate.
+// ScanPrivateFindings checks a directory or file for secret files, tokens, home paths, and non-example emails.
+// Findings report relative file, line, and kind — never the secret value itself.
+func ScanPrivateFindings(root string) ([]string, error) {
+	findings, err := scanPrivate(root, nil)
+	var out []string
+	for _, f := range findings {
+		out = append(out, f.String())
+	}
+	return out, err
+}
+
+// ScanEntryPrivateFindings scans entryDir (including post.md) and the
+// code folder — following the entry's own `code` link to its target when
+// it is a symlink, or repoDir when `code` is not — and drops any finding a
+// person already confirmed reviewed in ENTRY/private-reviewed.json. It is
+// the one scanner and one reader of those marks that `write done` uses
+// before `validate`'s own run of validate.bsh ever does, so a mark honored
+// by one is honored by the other.
 func ScanEntryPrivateFindings(entryDir, repoDir string) ([]string, error) {
-	findings, err := ScanPrivateFindings(entryDir)
+	findings, err := scanPrivate(entryDir, map[string]bool{"code": true})
 	if err != nil {
-		return findings, err
+		return nil, err
 	}
 	codePath := filepath.Join(entryDir, "code")
 	extraCodeDir := ""
@@ -223,16 +417,29 @@ func ScanEntryPrivateFindings(entryDir, repoDir string) ([]string, error) {
 	}
 	if extraCodeDir != "" {
 		if info, serr := os.Stat(extraCodeDir); serr == nil && info.IsDir() {
-			sub, subErr := ScanPrivateFindings(extraCodeDir)
+			sub, subErr := scanPrivate(extraCodeDir, nil)
 			if subErr != nil {
-				return findings, subErr
+				return nil, subErr
 			}
-			for _, f := range sub {
-				findings = append(findings, "code/"+f)
+			for _, sf := range sub {
+				sf.File = "code/" + sf.File
+				findings = append(findings, sf)
 			}
 		}
 	}
-	return findings, nil
+
+	reviewed, reviewErr := ConfirmedPrivateReviews(entryDir)
+	var out []string
+	for _, f := range findings {
+		if reviewed[privateReviewKey(f.File, f.Line, f.Kind, f.Hash)] {
+			continue
+		}
+		out = append(out, f.String())
+	}
+	if reviewErr != nil {
+		out = append(out, fmt.Sprintf("private-reviewed.json could not be used (%v); fix it to mark findings reviewed", reviewErr))
+	}
+	return out, nil
 }
 
 // ComputeEntryTreeSHA256 computes a deterministic SHA-256 over all files in entryDir and code/repoDir.
@@ -248,8 +455,7 @@ func ComputeEntryTreeSHA256(entryDir, repoDir string) (string, error) {
 				return walkErr
 			}
 			if d.IsDir() {
-				switch d.Name() {
-				case ".git", "node_modules", "vendor", "build", ".cache":
+				if skipTreeDirs[d.Name()] {
 					return filepath.SkipDir
 				}
 				return nil
@@ -299,7 +505,7 @@ func ComputeEntryTreeSHA256(entryDir, repoDir string) (string, error) {
 var (
 	rePostHeading = regexp.MustCompile(`^(#{2,6})\s+(.*?)\s*#*\s*$`)
 	reHTMLComment = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
-	rePostImage   = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
+	rePostImage   = regexp.MustCompile(`!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\([^)]+\)|<img\b`)
 )
 
 func foldHeading(s string) string {

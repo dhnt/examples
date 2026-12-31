@@ -9,12 +9,17 @@ package challengeguide
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -197,11 +202,19 @@ func (f *valFixture) write(files map[string]string) {
 }
 
 // run runs the script at the given clock ("" for the system clock) with
-// the extra arguments after RULES and ENTRY.
+// the extra arguments after RULES and ENTRY, within the usual 2-minute
+// budget (the script's own build included).
 func (f *valFixture) run(now string, args ...string) (string, int) {
 	f.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	return f.runCtx(ctx, now, args...)
+}
+
+// runCtx is run with a caller-chosen context, so a test can bound just
+// the walk itself once the script's build is already cached warm.
+func (f *valFixture) runCtx(ctx context.Context, now string, args ...string) (string, int) {
+	f.t.Helper()
 	cmd := exec.CommandContext(ctx, f.bin, append([]string{"--bashsharp", filepath.Join(valHere(f.t), "validate.bsh"),
 		f.rules, f.entry}, args...)...)
 	cmd.Env = append(os.Environ(),
@@ -705,6 +718,7 @@ func TestDemoRule(t *testing.T) {
 		{"picture", goodFiles(), "ok demo: a link or a picture under ## Demo"},
 		{"nothing", withPost("![The archive page](shot.png)", "Coming soon."), "missing demo: a link to the deployed project, a demo video, or screenshots under ## Demo"},
 		{"no Demo heading, link elsewhere", withPost("## Demo\n![The archive page](shot.png)", ""), "ok demo: a link or a picture under ## Demo"},
+		{"bracketed alt text still counts as a picture", withPost("![The archive page](shot.png)", "![The archive page […]](shot.png)"), "ok demo: a link or a picture under ## Demo"},
 	} {
 		f := newValFixture(t, goodRules, tc.files)
 		out, _ := f.run("2027-01-10T10:00:00Z")
@@ -814,7 +828,7 @@ func TestPrivateRule(t *testing.T) {
 		{"placeholders", map[string]string{"post.md": goodPost, "code/README.md": "token: your-token-here\napi_key = <your key>\nOPENAI_KEY=sk-" + strings.Repeat("x", 24) + "\npassword = xxxxxxxxxxxxxxxx\n"},
 			"ok private: nothing found in 2 files"},
 		{"a secret file", map[string]string{"post.md": goodPost, "code/.env": "A=1\n", "code/certs/server.pem": "x\n", "code/id_ed25519": "x\n", "code/keys/signing.key": "x\n"},
-			"missing private: code/.env — a secret file; code/certs/server.pem — a secret file; code/id_ed25519 — a secret file (4 findings) — remove it before the post or the repository is public"},
+			"missing private: code/.env — a secret file; code/certs/server.pem — a secret file; code/id_ed25519 — a secret file; code/keys/signing.key — a secret file — remove it before the post or the repository is public"},
 		{"a service account home", map[string]string{"post.md": goodPost, "code/README.md": "Cache in /home/_apt/cache and /var/lib/app.\n"},
 			"ok private: nothing found in 2 files"},
 		{"home paths", map[string]string{"post.md": goodPost, "code/README.md": "# Archive\nRun from /Users/someone/Desktop/archive (or /home/_apt/cache).\nPath C:\\Users\\someone\\archive on Windows.\n"},
@@ -834,6 +848,235 @@ func TestPrivateRule(t *testing.T) {
 	}
 }
 
+// 19 (friction 4): private lists every finding (no three-item cap), and
+// a person-confirmed mark bound to file, line and a hash of that line's
+// text leaves it out of the report and is counted; an agent's
+// unconfirmed proposal changes nothing, and a changed line is asked
+// about again.
+func TestPrivateReviewedMark(t *testing.T) {
+	line := `password: "hunter2hunter2hunter2"`
+	baseFiles := func(configLine string) map[string]string {
+		return map[string]string{"post.md": goodPost, "shot.png": "png", "code/config.py": configLine + "\n"}
+	}
+	withMark := func(configLine, mark string) map[string]string {
+		files := baseFiles(configLine)
+		files["private-reviewed.json"] = mark
+		return files
+	}
+
+	// No sidecar file at all: every finding is still reported, in full.
+	f := newValFixture(t, goodRules, baseFiles(line))
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	want := "missing private: code/config.py:1 — a password — remove it before the post or the repository is public"
+	if got := ruleLine(t, out, "private"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	sum := sha256.Sum256([]byte(line))
+	hash := hex.EncodeToString(sum[:])
+	proposed := fmt.Sprintf(`{"entries":[{"file":"code/config.py","line":1,"kind":"a password","hash":%q,"confirmed":false}]}`, hash)
+	confirmed := fmt.Sprintf(`{"entries":[{"file":"code/config.py","line":1,"kind":"a password","hash":%q,"confirmed":true}]}`, hash)
+
+	// An agent may propose a mark; unconfirmed, it changes nothing.
+	f = newValFixture(t, goodRules, withMark(line, proposed))
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); got != want {
+		t.Fatalf("an unconfirmed proposal must not suppress the finding: got %q, want %q", got, want)
+	}
+
+	// Once the person confirms it, the finding is left out and counted.
+	f = newValFixture(t, goodRules, withMark(line, confirmed))
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "private"); got != "ok private: nothing found in 2 files (1 marked reviewed)" {
+		t.Fatalf("a confirmed mark must suppress the finding and report it: %q", got)
+	}
+
+	// The same mark, but the line changed since: it asks again.
+	changedLine := `password: "hunter2hunter2hunter3"`
+	f = newValFixture(t, goodRules, withMark(changedLine, confirmed))
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	wantChanged := "missing private: code/config.py:1 — a password — remove it before the post or the repository is public"
+	if got := ruleLine(t, out, "private"); got != wantChanged {
+		t.Fatalf("a changed line must be asked about again: got %q, want %q", got, wantChanged)
+	}
+}
+
+// 19: a secret file's review mark is bound to a hash of its own
+// contents, not its name, so editing the file after marking asks again
+// even though the file keeps the same name.
+func TestPrivateReviewedMarkHashesSecretFileContents(t *testing.T) {
+	first := "DB_PASS=firstvalue\n"
+	sum := sha256.Sum256([]byte(first))
+	hash := hex.EncodeToString(sum[:])
+	mark := fmt.Sprintf(`{"entries":[{"file":"code/.env","line":0,"kind":"a secret file","hash":%q,"confirmed":true}]}`, hash)
+
+	files := map[string]string{"post.md": goodPost, "shot.png": "png", "code/.env": first, "private-reviewed.json": mark}
+	f := newValFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	if got := ruleLine(t, out, "private"); got != "ok private: nothing found in 1 files (1 marked reviewed)" {
+		t.Fatalf("mark on matching file contents must suppress the finding: %q", got)
+	}
+
+	// Same file name, new real secret inside: the old mark (bound to the
+	// old contents) must not hide it.
+	files["code/.env"] = "DB_PASS=AKIA1234567890ABCDEF\n"
+	f = newValFixture(t, goodRules, files)
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/.env — a secret file") {
+		t.Fatalf("edited secret file contents must be asked about again: %q", got)
+	}
+}
+
+// 19: the review key carries kind, so marking one kind of finding on a
+// line never hides a different kind on the same line.
+func TestPrivateReviewedMarkKindDoesNotHideOtherKindsOnSameLine(t *testing.T) {
+	line := "path /Users/alexsecret and key AKIA1234567890ABCDEF"
+	sum := sha256.Sum256([]byte(line))
+	hash := hex.EncodeToString(sum[:])
+	mark := fmt.Sprintf(`{"entries":[{"file":"code/a.py","line":1,"kind":"a home path","hash":%q,"confirmed":true}]}`, hash)
+
+	files := map[string]string{"post.md": goodPost, "shot.png": "png", "code/a.py": line + "\n", "private-reviewed.json": mark}
+	f := newValFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	want := "missing private: code/a.py:1 — an access key (1 marked reviewed) — remove it before the post or the repository is public"
+	if got := ruleLine(t, out, "private"); got != want {
+		t.Fatalf("marking the home path must not hide the access key on the same line: got %q, want %q", got, want)
+	}
+}
+
+// 19: the entry's own `code` link is followed to its target folder, so a
+// linked repository is scanned, not silently skipped; a link found
+// inside that target which leads outside it is named a finding, never
+// opened.
+func TestPrivateRuleFollowsCodeSymlinkButNotLinksOutOfIt(t *testing.T) {
+	files := goodFiles()
+	delete(files, "code/README.md")
+	f := newValFixture(t, goodRules, files)
+
+	linkedRepo := filepath.Join(f.root, "linked-repo")
+	if err := os.MkdirAll(linkedRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkedRepo, ".env"), []byte("AWS_SECRET=AKIA1234567890ABCDEF\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codePath := filepath.Join(f.entry, "code")
+	if err := os.RemoveAll(codePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkedRepo, codePath); err != nil {
+		t.Fatal(err)
+	}
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/.env — a secret file") {
+		t.Fatalf("a secret in the entry's own linked code folder must be found: %q", got)
+	}
+
+	outside := filepath.Join(f.root, "outside-secret")
+	if err := os.WriteFile(outside, []byte("AKIA1234567890ABCDEF\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linkedRepo, "escape.env")); err != nil {
+		t.Fatal(err)
+	}
+	out, code = f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/escape.env — a link outside the entry") {
+		t.Fatalf("a link out of the linked repository must be named, not opened: %q", got)
+	}
+}
+
+// 19 (story 2f966adfefed): a folder that holds a link
+// to itself inside `code` (code/loop -> code) must not grow the walk
+// without end — it once read 84 GB and was killed by the OS twice. The
+// fix never follows any link found inside code, so the walk ends by
+// itself; the loop is named, not opened. Small folder, and the walk
+// itself (the script's own build is warmed first and excluded) is
+// bounded to 5 s: a regression would fail this test, not the machine.
+// Never run this case against code that still follows such a link.
+func TestPrivateRuleEndsOnALinkLoopInsideCode(t *testing.T) {
+	files := goodFiles()
+	f := newValFixture(t, goodRules, files)
+	f.run("2027-01-10T10:00:00Z") // warm the build cache before timing the walk
+
+	codePath := filepath.Join(f.entry, "code")
+	if err := os.Symlink(codePath, filepath.Join(codePath, "loop")); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, code := f.runCtx(ctx, "2027-01-10T10:00:00Z")
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("the walk through code did not end within 5s:\n%s", out)
+	}
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/loop — a link, not read") {
+		t.Fatalf("a link looping inside code must be named, not followed: %q", got)
+	}
+}
+
+// 19 (same review): a file that cannot be read is named "cannot be
+// read (...)", never passed over as if it were ok.
+func TestPrivateRuleNamesAnUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	files := goodFiles()
+	files["code/locked.txt"] = "secret=redacted\n"
+	f := newValFixture(t, goodRules, files)
+	locked := filepath.Join(f.entry, "code", "locked.txt")
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o644) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, code := f.runCtx(ctx, "2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/locked.txt — cannot be read") {
+		t.Fatalf("an unreadable file must be named, not passed over as ok: %q", got)
+	}
+}
+
+// 19: every match on a line is judged on its own, so an allowed
+// placeholder earlier on a line never hides a real finding later on the
+// same line.
+func TestPrivateRuleEveryMatchOnALineIsJudged(t *testing.T) {
+	files := goodFiles()
+	files["code/a.py"] = "token sk-" + strings.Repeat("x", 20) + " and sk-REALSECRETKEY1234567890\n"
+	f := newValFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 1)
+	if got := ruleLine(t, out, "private"); !strings.Contains(got, "code/a.py:1 — a token") {
+		t.Fatalf("a real token after a placeholder on the same line must still be found: %q", got)
+	}
+}
+
+// 19: a private-reviewed.json that cannot be read or parsed is named on
+// the line, with the fix, and drops no finding — it is never ignored in
+// silence.
+func TestPrivateRuleBrokenReviewedJSONIsNamedNotSilent(t *testing.T) {
+	files := goodFiles()
+	files["private-reviewed.json"] = "not json {"
+	f := newValFixture(t, goodRules, files)
+	out, code := f.run("2027-01-10T10:00:00Z")
+	wantCode(t, out, code, 0)
+	got := ruleLine(t, out, "private")
+	if !strings.Contains(got, "private-reviewed.json") || !strings.Contains(got, "fix it") {
+		t.Fatalf("a broken private-reviewed.json must be named with its fix, not ignored in silence: %q", got)
+	}
+}
+
 // 20: every picture has a text, and a file source beside post.md.
 func TestImagesRule(t *testing.T) {
 	for _, tc := range []struct {
@@ -846,6 +1089,8 @@ func TestImagesRule(t *testing.T) {
 		{"file not there", withPost("![The archive page](shot.png)", "![The archive page](missing.png)"), "missing images: missing.png is not beside post.md"},
 		{"html picture", withPost("![The archive page](shot.png)", `<img src="shot.png">`), "missing images: shot.png: describe the picture"},
 		{"html picture with a text", withPost("![The archive page](shot.png)", `<img alt="The archive page" src="https://example.com/s.png">`), "ok images: 1 pictures, each with a text"},
+		{"bracketed alt text is still counted and checked", withPost("![The archive page](shot.png)", "![The archive page […]](shot.png)"), "ok images: 1 pictures, each with a text"},
+		{"bracketed alt text with no text beside it still fails", withPost("![The archive page](shot.png)", "![[…]](missing.png)"), "missing images: missing.png is not beside post.md"},
 		{"none", postFiles(noLinkPost), "ok images: none"},
 	} {
 		f := newValFixture(t, goodRules, tc.files)
@@ -1045,6 +1290,108 @@ func TestFinderRecord(t *testing.T) {
 	out, _ = f.run("2027-01-10T10:00:00Z")
 	if strings.Contains(out, " code: ") || strings.Contains(out, " demo: ") {
 		t.Fatalf("prompt without needs: no code or demo line:\n%s", out)
+	}
+}
+
+// privateTuple is one (file, line, kind) private finding, comparable so
+// the two scanners' reports can be compared ignoring order.
+type privateTuple struct {
+	file string
+	line int
+	kind string
+}
+
+func (p privateTuple) String() string { return fmt.Sprintf("%s:%d: %s", p.file, p.line, p.kind) }
+
+// parsePrivateMissing parses validate.bsh's "missing private: ..." line
+// ("file — kind; file:line — kind; ...", line 0 for a whole-file finding)
+// into tuples comparable with stages.go's PrivateFinding.
+func parsePrivateMissing(t *testing.T, missingLine string) []privateTuple {
+	t.Helper()
+	text := strings.TrimPrefix(missingLine, "missing private: ")
+	text = strings.TrimSuffix(text, " — remove it before the post or the repository is public")
+	if i := strings.Index(text, " ("); i >= 0 {
+		text = text[:i]
+	}
+	if i := strings.Index(text, " — private-reviewed.json"); i >= 0 {
+		text = text[:i]
+	}
+	var out []privateTuple
+	for _, part := range strings.Split(text, "; ") {
+		fileAndLine, kind, ok := strings.Cut(part, " — ")
+		if !ok {
+			t.Fatalf("cannot parse private finding %q", part)
+		}
+		file, line := fileAndLine, 0
+		if i := strings.LastIndex(fileAndLine, ":"); i >= 0 {
+			if n, err := strconv.Atoi(fileAndLine[i+1:]); err == nil {
+				file, line = fileAndLine[:i], n
+			}
+		}
+		out = append(out, privateTuple{file, line, kind})
+	}
+	return out
+}
+
+// parseGoFindings parses ScanEntryPrivateFindings' "file:line: kind" strings.
+func parseGoFindings(t *testing.T, findings []string) []privateTuple {
+	t.Helper()
+	var out []privateTuple
+	for _, s := range findings {
+		i := strings.Index(s, ": ")
+		if i < 0 {
+			t.Fatalf("cannot parse finding %q", s)
+		}
+		fileAndLine, kind := s[:i], s[i+2:]
+		j := strings.LastIndex(fileAndLine, ":")
+		if j < 0 {
+			t.Fatalf("cannot parse finding %q", s)
+		}
+		line, err := strconv.Atoi(fileAndLine[j+1:])
+		if err != nil {
+			t.Fatalf("cannot parse finding %q", s)
+		}
+		out = append(out, privateTuple{fileAndLine[:j], line, kind})
+	}
+	return out
+}
+
+func sortedTuples(in []privateTuple) []string {
+	var out []string
+	for _, p := range in {
+		out = append(out, p.String())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// validate.bsh and the guide's own ScanEntryPrivateFindings must name the
+// same (file, line, kind) for the same private findings: CONTRACT.md's "a
+// mark honored by one is honored by the other" (G-13) only holds when
+// both scanners agree on a finding's kind name and line.
+func TestPrivateScannersAgreeOnKindAndLine(t *testing.T) {
+	files := map[string]string{
+		"post.md":        goodPost,
+		"code/.env":      "A=1\n",
+		"code/config.py": "password = \"hunter2hunter2hunter2\"\n",
+		"code/notes.txt": "Run from /Users/alexsecret/Desktop/archive and mail alex@realmail.test.\n",
+	}
+	f := newValFixture(t, goodRules, files)
+	out, code := f.run("2026-12-30T12:00:00-08:00")
+	if code != 1 {
+		t.Fatalf("expected validate.bsh to exit 1 on unreviewed private findings, got %d:\n%s", code, out)
+	}
+	bashFindings := parsePrivateMissing(t, ruleLine(t, out, "private"))
+
+	goRaw, err := ScanEntryPrivateFindings(f.entry, "")
+	if err != nil {
+		t.Fatalf("ScanEntryPrivateFindings: %v", err)
+	}
+	goFindings := parseGoFindings(t, goRaw)
+
+	got, want := sortedTuples(goFindings), sortedTuples(bashFindings)
+	if len(got) == 0 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("scanners disagree:\n validate.bsh: %v\n guide scanner:  %v", want, got)
 	}
 }
 

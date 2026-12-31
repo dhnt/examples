@@ -2,7 +2,10 @@ package challengeguide
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,7 +252,7 @@ func TestReviewPoint1ValidateScansEntryHeadingsAndContractChecks(t *testing.T) {
 		name string
 		body string
 	}{
-		{"gmail", string(cleanPost) + "\nContact me at alex.personal@gmail.com.\n"},
+		{"gmail", string(cleanPost) + "\nContact me at alex.personal@mail.test.\n"},
 		{"akia", string(cleanPost) + "\nKey: AKIA1234567890ABCDEF\n"},
 		{"home_path", string(cleanPost) + "\nLoaded from /Users/alexsecret/project.\n"},
 		{"missing_demo_heading", strings.Replace(string(cleanPost), "## Demo", "Demo paragraph without heading", 1)},
@@ -274,6 +277,102 @@ func TestReviewPoint1ValidateScansEntryHeadingsAndContractChecks(t *testing.T) {
 	code, _, _ = runCLI(t, "validate", "--state", statePath)
 	if code == 0 {
 		t.Fatalf("expected validate to catch secret inside symlinked entry/code, but it passed!")
+	}
+}
+
+// Review point: `write done`'s own private scan reads
+// private-reviewed.json the same way `validate` will, so a finding a
+// person already confirmed reviewed does not make `write done` refuse
+// right after the same mark would have let `validate` pass.
+func TestWriteDoneHonorsPrivateReviewedMark(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CHALLENGE_GUIDE_DIR", filepath.Join(tmp, "guide-data"))
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+	fakeBashy, _ := makeFakeBashy(t, tmp)
+	t.Setenv("CHALLENGE_GUIDE_BASHY_BIN", fakeBashy)
+
+	rulesPath := filepath.Join("challenges", "dev-new-year-2026", "rules.json")
+	statePath := filepath.Join(tmp, "guide-data", "dev-new-year-2026", "state.json")
+
+	mustOK := func(args ...string) {
+		t.Helper()
+		if code, _, errStr := runCLI(t, args...); code != 0 {
+			t.Fatalf("command %v failed (code=%d): %s", args, code, errStr)
+		}
+	}
+	mustOK("init", "--rules", rulesPath, "--state", statePath)
+	mustOK("rules", "confirm", "--state", statePath, "--by", "Alex Rivera")
+	mustOK("idea", "propose", "--state", statePath, "--prompt", "build-your-2026-archive",
+		"--title", "Approval-Gated Year Ledger", "--summary", "Local-first archive card generator.")
+	mustOK("idea", "choose", "--state", statePath, "--idea", "1")
+	mustOK("plan", "set", "--state", statePath, "--ready-on", "2027-01-14")
+	repoDir := filepath.Join(tmp, "clean-repo")
+	makeGitRepo(t, repoDir, "2026-12-30T10:30:00-08:00", "main.go", "package main\nfunc main() {}\n")
+	mustOK("build", "check", "--state", statePath, "--repo-dir", repoDir,
+		"--repo-url", "https://github.com/alex-example/archive-2026",
+		"--prior-work", "bashy runtime (MIT)", "--fresh-clone-ok")
+	mustOK("demo", "set", "--state", statePath, "--rough-approved", "--url", "https://demo.example.com/archive-2026")
+	entryDir := filepath.Join(tmp, "entry")
+	mustOK("write", "init", "--state", statePath, "--entry-dir", entryDir)
+
+	leakLine := "contact me at alex.personal@mail.test"
+	codeFile := filepath.Join(entryDir, "code", "notes.txt")
+	if err := os.MkdirAll(filepath.Dir(codeFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codeFile, []byte(leakLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without a mark, write done refuses on the unmarked leak.
+	code, _, errStr := runCLI(t, "write", "done", "--state", statePath)
+	if code == 0 || !strings.Contains(errStr, "private data or secret") {
+		t.Fatalf("expected write done to refuse on an unmarked leak, got code=%d err=%s", code, errStr)
+	}
+
+	sum := sha256.Sum256([]byte(leakLine))
+	hash := hex.EncodeToString(sum[:])
+	mark := fmt.Sprintf(`{"entries":[{"file":"code/notes.txt","line":1,"kind":"an e-mail address","hash":%q,"confirmed":true}]}`, hash)
+	if err := os.WriteFile(filepath.Join(entryDir, "private-reviewed.json"), []byte(mark), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, errStr = runCLI(t, "write", "done", "--state", statePath)
+	if code != 0 {
+		t.Fatalf("expected write done to honor the person-confirmed mark, got code=%d err=%s", code, errStr)
+	}
+}
+
+// Review point: `write done` run before
+// `rules confirm` must refuse by naming that real block, not silently
+// jump the stage from `rules` straight to `validate`.
+func TestWriteDoneRefusesBeforeRulesConfirm(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+	rulesPath := filepath.Join("challenges", "dev-new-year-2026", "rules.json")
+	statePath := filepath.Join(tmp, "state.json")
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesPath, "--state", statePath); code != 0 {
+		t.Fatalf("init failed: %s", errStr)
+	}
+
+	entryDir := filepath.Join(tmp, "entry")
+	if err := os.MkdirAll(entryDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(entryDir, "post.md"), []byte("hand-written draft\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, errStr := runCLI(t, "write", "done", "--state", statePath, "--entry-dir", entryDir)
+	if code != 2 || !strings.Contains(errStr, "rules confirm") || !strings.Contains(errStr, "only the person") {
+		t.Fatalf("expected exit 2 naming `rules confirm` as the person's own step, got code=%d err=%s", code, errStr)
+	}
+	st, _, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Stage != "rules" {
+		t.Fatalf("write done must not advance the stage before rules confirm, got stage=%q", st.Stage)
 	}
 }
 
@@ -685,6 +784,154 @@ func TestReviewPoint9NoTakeoverAndRegisterFreeArgs(t *testing.T) {
 	}
 }
 
+// Review Point 10 (friction 1): before `rules confirm`, `build check`,
+// `write init`, and `validate` must name the real block — `rules
+// confirm`, run only by the person — never a later stage's command.
+func TestReviewPoint10RefusalBeforeConfirmNamesRulesConfirm(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+	rulesPath := filepath.Join("challenges", "dev-new-year-2026", "rules.json")
+	statePath := filepath.Join(tmp, "state.json")
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesPath, "--state", statePath); code != 0 {
+		t.Fatalf("init failed: %s", errStr)
+	}
+
+	for _, tc := range []struct {
+		args []string
+	}{
+		{[]string{"build", "check", "--state", statePath, "--repo-dir", tmp}},
+		{[]string{"write", "init", "--state", statePath, "--entry-dir", filepath.Join(tmp, "entry")}},
+		{[]string{"validate", "--state", statePath}},
+	} {
+		code, _, errStr := runCLI(t, tc.args...)
+		if code != 2 {
+			t.Fatalf("%v: want exit 2, got %d (%s)", tc.args, code, errStr)
+		}
+		if !strings.Contains(errStr, "rules confirm") || !strings.Contains(errStr, "only the person") {
+			t.Fatalf("%v: refusal must name `rules confirm` as the person's own step, got: %s", tc.args, errStr)
+		}
+		if strings.Contains(errStr, "plan set") || strings.Contains(errStr, "demo set") {
+			t.Fatalf("%v: refusal must not blame a later stage's command, got: %s", tc.args, errStr)
+		}
+	}
+}
+
+// Review Point 11 (friction 2): the state folder is named after the
+// challenge itself, not the folder a copy of rules.json happens to sit
+// in — two copies of the same rules.json in differently named folders
+// must resolve to the same state file.
+func TestReviewPoint11StateFolderNamedAfterChallengeNotRulesFolder(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CHALLENGE_GUIDE_DIR", filepath.Join(tmp, "guide-data"))
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+
+	raw, err := os.ReadFile(filepath.Join("challenges", "dev-new-year-2026", "rules.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyA := filepath.Join(tmp, "entry-home", "rules.json")
+	copyB := filepath.Join(tmp, "a-second-unrelated-folder-name", "rules.json")
+	for _, p := range []string{copyA, copyB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if code, _, errStr := runCLI(t, "init", "--rules", copyA); code != 0 {
+		t.Fatalf("init from entry-home failed: %s", errStr)
+	}
+	// The second copy, read from a differently named folder, must land on
+	// the same challenge-id state file: re-running init without --restart
+	// must refuse as "already exists", not silently create a second folder.
+	code, _, errStr := runCLI(t, "init", "--rules", copyB)
+	if code != 2 || !strings.Contains(errStr, "already exists") {
+		t.Fatalf("want exit 2 'already exists' naming the same state file for a renamed copy, got code=%d err=%s", code, errStr)
+	}
+}
+
+// Review point: a challenge is known by its url. An existing
+// folder recording that url is reused whatever it is named (a legacy or
+// renamed folder is still found); two challenges whose names slugify to
+// the same folder get distinct folders instead of colliding; and
+// --restart against a folder recording a different challenge's url is
+// refused.
+func TestInitFindsChallengeByURLAndSeparatesNameCollisions(t *testing.T) {
+	tmp := t.TempDir()
+	guideDir := filepath.Join(tmp, "guide-data")
+	t.Setenv("CHALLENGE_GUIDE_DIR", guideDir)
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+
+	writeRules := func(path, url string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"schema":"challenge-rules-1","name":"Winter Build","url":%q,"team":"no","prompts":[{"id":"p","title":"P","entries_max":1}]}`, url)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rulesA := filepath.Join(tmp, "rules-a.json")
+	writeRules(rulesA, "https://example.com/challenges/winter-build-a")
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesA); code != 0 {
+		t.Fatalf("init A failed: %s", errStr)
+	}
+
+	// Simulate a folder from before this rule (or just renamed): give it
+	// an arbitrary name unrelated to the challenge's slug.
+	legacy := filepath.Join(guideDir, "legacy-folder-name")
+	if err := os.Rename(filepath.Join(guideDir, "winter-build"), legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-running init for the SAME challenge (same url) must find and
+	// reuse the legacy folder, whatever it is named: the usual "already
+	// exists" refusal, naming that folder's own state file, not a new one.
+	code, _, errStr := runCLI(t, "init", "--rules", rulesA)
+	if code != 2 || !strings.Contains(errStr, legacy) {
+		t.Fatalf("expected the legacy folder to be found by url and named, got code=%d err=%s", code, errStr)
+	}
+	entries, err := os.ReadDir(guideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected exactly one challenge folder (the legacy one reused), got %v", entries)
+	}
+
+	// A second, distinct challenge whose name slugifies to the same
+	// folder ("winter-build") but a different url must get its own
+	// folder, not collide with or overwrite challenge A's.
+	rulesB := filepath.Join(tmp, "rules-b.json")
+	writeRules(rulesB, "https://example.com/challenges/winter-build-b")
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesB); code != 0 {
+		t.Fatalf("init B failed: %s", errStr)
+	}
+	stA, _, err := LoadState(filepath.Join(legacy, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stA.ChallengeURL != "https://example.com/challenges/winter-build-a" {
+		t.Fatalf("challenge A's folder must not be touched by B's init: url=%q", stA.ChallengeURL)
+	}
+	entries, err = os.ReadDir(guideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected two separate folders for the two distinct challenges, got %v", entries)
+	}
+
+	// --restart against challenge A's (legacy-named) folder, on behalf
+	// of challenge B's rules file, must be refused: --restart only
+	// resets a challenge's own progress, never another challenge's.
+	code, _, errStr = runCLI(t, "init", "--rules", rulesB, "--state", filepath.Join(legacy, "state.json"), "--restart")
+	if code != 2 || !strings.Contains(errStr, "different challenge") {
+		t.Fatalf("expected --restart across challenges to be refused, got code=%d err=%s", code, errStr)
+	}
+}
+
 func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("CHALLENGE_GUIDE_DIR", filepath.Join(tmp, "guide-data"))
@@ -796,7 +1043,7 @@ func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
 	dirtyRepo := filepath.Join(tmp, "dirty-repo")
 	makeGitRepo(t, dirtyRepo, "2026-12-30T10:30:00-08:00", "config.txt", "path=/Users/alexsecret/private\n")
 	code, _, errStr = runCLI(t, "build", "check", "--state", statePath, "--repo-dir", dirtyRepo, "--prior-work", "bashy", "--fresh-clone-ok")
-	if code != 1 || !strings.Contains(errStr, "home directory path") {
+	if code != 1 || !strings.Contains(errStr, "a home path") {
 		t.Fatalf("expected private path scan failure, got code=%d err=%s", code, errStr)
 	}
 
@@ -1067,5 +1314,145 @@ func TestBashSharpAdapterAndRegisterEndToEnd(t *testing.T) {
 	statusOut := runRegistered("status", "--json")
 	if !strings.Contains(statusOut, `"submit_offered": false`) {
 		t.Fatalf("expected submit_offered:false in status --json, got:\n%s", statusOut)
+	}
+}
+
+// Guide repair point 2: a verb given --rules finds the challenge's own
+// folder by its url — even when exactly one folder exists — and refuses
+// when the given --rules names a different challenge, instead of acting
+// on the lone folder regardless of whose rules were passed.
+func TestLoadContextRefusesRulesMismatchEvenWithOneFolder(t *testing.T) {
+	tmp := t.TempDir()
+	guideDir := filepath.Join(tmp, "guide-data")
+	t.Setenv("CHALLENGE_GUIDE_DIR", guideDir)
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+
+	rulesC1 := filepath.Join(tmp, "c1-rules.json")
+	rulesC2 := filepath.Join(tmp, "c2-rules.json")
+	if err := os.WriteFile(rulesC1, []byte(`{"schema":"challenge-rules-1","name":"Spring Sprint","url":"https://example.com/cn1","team":"no","prompts":[{"id":"p1","title":"P1","entries_max":1}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rulesC2, []byte(`{"schema":"challenge-rules-1","name":"Autumn Sprint","url":"https://other.example/cn2","team":"yes","prompts":[{"id":"p2","title":"P2","entries_max":1}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesC1); code != 0 {
+		t.Fatalf("init c1 failed: %s", errStr)
+	}
+
+	for _, args := range [][]string{
+		{"status", "--rules", rulesC2},
+		{"rules", "confirm", "--rules", rulesC2, "--by", "Alex"},
+		{"next", "--rules", rulesC2},
+	} {
+		code, _, errStr := runCLI(t, args...)
+		if code != 2 || !strings.Contains(errStr, "challenge-guide init --rules") {
+			t.Fatalf("%v: expected refusal naming the fix, got code=%d err=%s", args, code, errStr)
+		}
+	}
+
+	// c1's own folder and state must be untouched: still the only folder,
+	// still at stage "rules", never advanced by c2's commands.
+	entries, err := os.ReadDir(guideDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected c1's folder only, got %v", entries)
+	}
+	st, _, err := LoadState(filepath.Join(guideDir, entries[0].Name(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Stage != "rules" || st.EligibilityConfirmed {
+		t.Fatalf("c1's state must not move for c2's rules confirm: stage=%s confirmed=%v", st.Stage, st.EligibilityConfirmed)
+	}
+}
+
+// Guide repair point 3: a folder written before url tracking existed (no
+// challenge_url in state.json) is still found by init — by the same
+// rules_path or challenge_name — instead of init opening a second folder
+// for the same challenge, and the url is then recorded into it.
+// --restart against such a url-less folder, on behalf of a DIFFERENT
+// challenge's rules, is refused, never a silent overwrite.
+func TestInitFindsAndBackfillsOldFolderWithoutURL(t *testing.T) {
+	tmp := t.TempDir()
+	guideDir := filepath.Join(tmp, "guide-data")
+	t.Setenv("CHALLENGE_GUIDE_DIR", guideDir)
+	t.Setenv("CHALLENGE_GUIDE_NOW", "2026-12-30T12:00:00-08:00")
+
+	rulesPath := filepath.Join(tmp, "rules.json")
+	if err := os.WriteFile(rulesPath, []byte(`{"schema":"challenge-rules-1","name":"DEV New Year Challenge","url":"https://dev.to/challenges/new-year-2026-12-30","team":"no","prompts":[{"id":"p","title":"P","entries_max":1}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errStr := runCLI(t, "init", "--rules", rulesPath); code != 0 {
+		t.Fatalf("init failed: %s", errStr)
+	}
+	entries, err := os.ReadDir(guideDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one folder after init, got %v, err=%v", entries, err)
+	}
+	folder := filepath.Join(guideDir, entries[0].Name())
+	statePath := filepath.Join(folder, "state.json")
+
+	stripURL := func() {
+		t.Helper()
+		raw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "challenge_url")
+		out, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, out, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stripURL()
+
+	// Re-running init for the SAME challenge must find this old folder by
+	// rules_path/challenge_name (challenge_url is gone), refuse "already
+	// exists" naming it (never a second folder), and write challenge_url
+	// back into it.
+	code, _, errStr := runCLI(t, "init", "--rules", rulesPath)
+	if code != 2 || !strings.Contains(errStr, statePath) {
+		t.Fatalf("expected the old folder to be found and named, got code=%d err=%s", code, errStr)
+	}
+	entries, err = os.ReadDir(guideDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected still exactly one folder (no duplicate), got %v, err=%v", entries, err)
+	}
+	st, _, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.ChallengeURL != "https://dev.to/challenges/new-year-2026-12-30" {
+		t.Fatalf("expected challenge_url to be backfilled into the old folder, got %q", st.ChallengeURL)
+	}
+
+	// Strip the url again and try --restart with a DIFFERENT challenge's
+	// rules against this same --id: must be refused, never a silent
+	// overwrite of an unrelated challenge's folder.
+	stripURL()
+	otherRules := filepath.Join(tmp, "other-rules.json")
+	if err := os.WriteFile(otherRules, []byte(`{"schema":"challenge-rules-1","name":"Test Challenge","url":"https://example.com/challenges/test","team":"no","prompts":[{"id":"archive","title":"Build Your Archive","entries_max":1}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errStr = runCLI(t, "init", "--id", filepath.Base(folder), "--rules", otherRules, "--restart")
+	if code != 2 || !strings.Contains(errStr, "different challenge") {
+		t.Fatalf("expected --restart against a url-less folder of a different challenge to be refused, not silently overwritten, got code=%d err=%s", code, errStr)
+	}
+	st2, _, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.ChallengeName != "DEV New Year Challenge" {
+		t.Fatalf("the old folder must be untouched by the refused --restart, got challenge_name=%q", st2.ChallengeName)
 	}
 }

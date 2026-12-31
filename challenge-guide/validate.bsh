@@ -42,10 +42,11 @@ bashy --bashsharp validate.bsh --online rules.json entry/ PROMPT_ID
 ~~~go as go
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -523,7 +524,7 @@ type section struct {
 
 var headingRe = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
 var commentRe = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
-var imageRe = regexp.MustCompile(`!\[[^\]]*\]\([^)]+\)|<img\b`)
+var imageRe = regexp.MustCompile(`!\[(?:[^\[\]]|\[[^\[\]]*\])*\]\([^)]+\)|<img\b`)
 
 // sectionsOf splits the body at its headings, outside fenced code; the
 // text before the first heading is a section with no name. A section
@@ -669,7 +670,7 @@ type link struct {
 	image  bool
 }
 
-var mdLinkRe = regexp.MustCompile(`!?\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)`)
+var mdLinkRe = regexp.MustCompile(`!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)`)
 var imgTagRe = regexp.MustCompile(`<img\b[^>]*>`)
 var srcRe = regexp.MustCompile(`src\s*=\s*["']([^"']+)["']`)
 var bareRe = regexp.MustCompile(`https?://[^\s<>"'\]\)]+`)
@@ -1063,7 +1064,10 @@ type image struct {
 	source string
 }
 
-var imgMdRe = regexp.MustCompile(`!\[([^\]]*)\]\(\s*([^)\s]+)`)
+// imgMdRe's text group allows one level of bracketed text inside the
+// alt text itself (e.g. "a photo [cropped]" or an ellipsis "[…]"), so
+// such a picture is still matched, counted and checked, not skipped.
+var imgMdRe = regexp.MustCompile(`!\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*([^)\s]+)`)
 var altRe = regexp.MustCompile(`alt\s*=\s*["']([^"']*)["']`)
 
 // imagesOf lists the post's pictures: ![text](source) and <img alt src>.
@@ -1149,11 +1153,22 @@ func aiLine(rules map[string]any, p post) []finding {
 	}
 }
 
-// leak is one private finding: file, line and kind, never the thing itself.
+// leak is one private finding: file, line and kind, never the thing
+// itself. text is the exact line (or, for a whole-file finding, the
+// file name) that triggered it, kept only to hash for a review mark —
+// never printed.
 type leak struct {
 	file string
 	line int
 	kind string
+	text string
+}
+
+// relError turns a failed path lookup's own error message into one
+// naming the path inside the entry, not the absolute one the standard
+// library put there.
+func relError(err error, abs, rel string) string {
+	return strings.Replace(err.Error(), abs, rel, 1)
 }
 
 // knownKeys are token shapes in common services.
@@ -1184,19 +1199,32 @@ func placeholder(v string) bool {
 		strings.HasPrefix(v, "<") || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "change") || strings.HasPrefix(v, "_")
 }
 
-// secretKind names the secret a line sets, or "".
-func secretKind(l string) string {
+// secretKinds names every secret a line sets, so a placeholder match of
+// one shape never hides a real one of the same or another shape later on
+// the same line.
+func secretKinds(l string) []string {
+	seen := map[string]bool{}
+	var kinds []string
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			kinds = append(kinds, k)
+		}
+	}
 	for _, k := range knownKeys {
-		if m := k.re.FindString(l); m != "" && !placeholder(m) {
-			return k.kind
+		for _, m := range k.re.FindAllString(l, -1) {
+			if !placeholder(m) {
+				add(k.kind)
+				break
+			}
 		}
 	}
 	for _, m := range settingRe.FindAllStringSubmatch(l, -1) {
 		if !placeholder(m[2]) {
-			return settingKind[strings.ToLower(m[1])]
+			add(settingKind[strings.ToLower(m[1])])
 		}
 	}
-	return ""
+	return kinds
 }
 
 var mailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
@@ -1214,78 +1242,243 @@ var localRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9.-])(10\.\d{1,3}\.\d{1,3}\.\
 // isText says a file is text: no NUL byte in its first 8 KB.
 func isText(b []byte) bool { return !bytes.Contains(b[:min(len(b), 8192)], []byte{0}) }
 
-// scanText finds private data in one text file, line by line.
+// scanText finds private data in one text file, line by line. Every
+// match on a line is judged on its own, so an allowed placeholder key or
+// an example.com address earlier on a line never hides a real finding of
+// the same kind later on it.
 func scanText(name string, body []byte) []leak {
 	var out []leak
 	for i, l := range strings.Split(string(body), "\n") {
-		if kind := secretKind(l); kind != "" {
-			out = append(out, leak{name, i + 1, kind})
+		for _, kind := range secretKinds(l) {
+			out = append(out, leak{name, i + 1, kind, l})
 		}
 		clean := mdLinkRe.ReplaceAllString(attrRe.ReplaceAllString(l, " "), "$1")
-		if m := mailRe.FindString(clean); m != "" && !exampleMailRe.MatchString(m) {
-			out = append(out, leak{name, i + 1, "an e-mail address"})
+		for _, m := range mailRe.FindAllString(clean, -1) {
+			if !exampleMailRe.MatchString(m) {
+				out = append(out, leak{name, i + 1, "an e-mail address", l})
+				break
+			}
 		}
-		if m := homePathRe.FindStringSubmatch(l); m != nil && (!strings.HasPrefix(m[2], "/home/") || !serviceAccounts[m[3]]) {
-			out = append(out, leak{name, i + 1, "a home path"})
+		for _, m := range homePathRe.FindAllStringSubmatch(l, -1) {
+			if !strings.HasPrefix(m[2], "/home/") || !serviceAccounts[m[3]] {
+				out = append(out, leak{name, i + 1, "a home path", l})
+				break
+			}
 		}
 		if localRe.MatchString(l) {
-			out = append(out, leak{name, i + 1, "a local network address"})
+			out = append(out, leak{name, i + 1, "a local network address", l})
 		}
 	}
 	return out
 }
 
 var secretFileRe = regexp.MustCompile(`^\.env(\.[^/]*)?$|\.(pem|key|p12)$|^id_(rsa|ed25519|ecdsa)|^\.netrc$`)
-var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "build": true}
+var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, "build": true, ".cache": true}
 
-// privateLines is rule 19: post.md and every text file under code, free of
-// secrets, addresses, home paths and secret files.
+// reviewedMark is one note, in ENTRY/private-reviewed.json, that a
+// private finding is reviewed and made up, bound to the exact file,
+// line, kind and a hash of its text: a changed line (or, for a secret
+// file, a changed file) no longer matches its hash and is asked about
+// again, and marking one kind on a line never hides a different kind on
+// the same line. An agent may add one with "confirmed": false (a
+// proposal); only a person's "confirmed": true leaves the finding out of
+// the report. There is no field or flag that silences every finding at
+// once.
+type reviewedMark struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Kind      string `json:"kind"`
+	Hash      string `json:"hash"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// lineHash binds a review mark to its exact text: a line, or for a
+// whole-file finding, the file's own contents (never its name, so
+// renaming a secret file does not carry an old mark, and editing its
+// contents asks again).
+func lineHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// reviewKey is the key a finding and a review mark are compared by.
+func reviewKey(file string, line int, kind, hash string) string {
+	return fmt.Sprintf("%s|%d|%s|%s", file, line, kind, hash)
+}
+
+// confirmedReviews reads ENTRY/private-reviewed.json, if present, and
+// returns the set of person-confirmed (file, line, kind, hash) keys. A
+// missing file is not an error; one that exists but cannot be read or
+// parsed is, so the caller can say so instead of silently dropping it.
+func confirmedReviews(entryDir string) (map[string]bool, error) {
+	out := map[string]bool{}
+	path := filepath.Join(entryDir, "private-reviewed.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return out, fmt.Errorf("cannot read %s: %v", path, err)
+	}
+	var doc struct {
+		Entries []reviewedMark `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return out, fmt.Errorf("%s is not valid JSON: %v", path, err)
+	}
+	for _, e := range doc.Entries {
+		if e.Confirmed {
+			out[reviewKey(e.File, e.Line, e.Kind, e.Hash)] = true
+		}
+	}
+	return out, nil
+}
+
+// maxScanFiles and maxScanBytes bound one scan of the code folder: beyond
+// either, the walk stops there and is named too large to check safely,
+// never left looking ok.
+const (
+	maxScanFiles = 20000
+	maxScanBytes = 200 * 1024 * 1024
+)
+
+// scanCodeTree walks root (the entry's `code` folder, already resolved to
+// its target when `code` itself is a link) and returns every leak under
+// it, relative to root, and the count of files whose text was scanned.
+// No link found inside root is ever followed, wherever it leads, so the
+// walk always ends by itself: one that resolves outside root, or cannot
+// be resolved at all, is named its own finding, "a link outside the
+// entry"; any other link is named "a link, not read". A folder that
+// cannot be listed, or a file that cannot be read, is named "cannot be
+// read (...)", never passed over in silence.
+func scanCodeTree(root string) ([]leak, int) {
+	var out []leak
+	files := 0
+	visited := 0
+	var bytesRead int64
+	limited := false
+	var walk func(dir, prefix string)
+	walk = func(dir, prefix string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			dirRel := strings.TrimSuffix(prefix, "/")
+			if dirRel == "" {
+				dirRel = "."
+			}
+			out = append(out, leak{dirRel, 0, "cannot be read (" + relError(err, dir, dirRel) + ")", dirRel})
+			return
+		}
+		for _, e := range entries {
+			if limited {
+				return
+			}
+			name := e.Name()
+			rel := prefix + name
+			path := filepath.Join(dir, name)
+			visited++
+			if visited > maxScanFiles {
+				limited = true
+				out = append(out, leak{".", 0, fmt.Sprintf("too large to check safely (over %d files)", maxScanFiles), "limit"})
+				return
+			}
+			if e.Type()&os.ModeSymlink != 0 {
+				kind := "a link, not read"
+				target, terr := filepath.EvalSymlinks(path)
+				relToRoot, rerr := filepath.Rel(root, target)
+				if terr != nil || rerr != nil || relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(filepath.Separator)) {
+					kind = "a link outside the entry"
+				}
+				out = append(out, leak{rel, 0, kind, rel})
+				continue
+			}
+			if e.IsDir() {
+				if !skipDirs[name] {
+					walk(path, rel+"/")
+				}
+				continue
+			}
+			if secretFileRe.MatchString(name) && !strings.HasSuffix(name, ".example") && !strings.HasSuffix(name, ".sample") && !strings.HasSuffix(name, ".template") {
+				content := rel
+				if b, rerr := os.ReadFile(path); rerr == nil {
+					content = string(b)
+				}
+				out = append(out, leak{rel, 0, "a secret file", content})
+				continue
+			}
+			b, rerr := os.ReadFile(path)
+			if rerr != nil {
+				out = append(out, leak{rel, 0, "cannot be read (" + relError(rerr, path, rel) + ")", rel})
+				continue
+			}
+			bytesRead += int64(len(b))
+			if bytesRead > maxScanBytes {
+				limited = true
+				out = append(out, leak{".", 0, fmt.Sprintf("too large to check safely (over %d MB read)", maxScanBytes/(1024*1024)), "limit"})
+				return
+			}
+			if !isText(b) {
+				continue
+			}
+			files++
+			out = append(out, scanText(rel, b)...)
+		}
+	}
+	walk(root, "")
+	return out, files
+}
+
+// privateLines is rule 19: post.md and every text file under code — code
+// is reached by following the entry's own `code` link to its target —
+// free of secrets, addresses, home paths and secret files.
 func privateLines(entryDir string, p post) []finding {
 	leaks := scanText("post.md", []byte(p.raw))
 	files := 1
 	codeDir := filepath.Join(entryDir, "code")
-	_ = filepath.WalkDir(codeDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	codeRoot := codeDir
+	if resolved, err := filepath.EvalSymlinks(codeDir); err == nil {
+		codeRoot = resolved
+	}
+	if info, err := os.Stat(codeRoot); err == nil && info.IsDir() {
+		codeLeaks, codeFiles := scanCodeTree(codeRoot)
+		for _, l := range codeLeaks {
+			l.file = "code/" + l.file
+			leaks = append(leaks, l)
 		}
-		rel, _ := filepath.Rel(entryDir, path)
-		if d.IsDir() {
-			if skipDirs[d.Name()] && path != codeDir {
-				return filepath.SkipDir
-			}
-			return nil
+		files += codeFiles
+	}
+
+	reviewed, reviewErr := confirmedReviews(entryDir)
+	var unmarked []leak
+	marked := 0
+	for _, l := range leaks {
+		key := reviewKey(l.file, l.line, l.kind, lineHash(l.text))
+		if reviewed[key] {
+			marked++
+			continue
 		}
-		name := d.Name()
-		if secretFileRe.MatchString(name) && !strings.HasSuffix(name, ".example") && !strings.HasSuffix(name, ".sample") && !strings.HasSuffix(name, ".template") {
-			leaks = append(leaks, leak{filepath.ToSlash(rel), 0, "a secret file"})
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil || !isText(b) {
-			return nil
-		}
-		files++
-		leaks = append(leaks, scanText(filepath.ToSlash(rel), b)...)
-		return nil
-	})
-	if len(leaks) == 0 {
-		return []finding{{"ok", "private", fmt.Sprintf("nothing found in %d files", files)}}
+		unmarked = append(unmarked, l)
+	}
+
+	note := ""
+	if marked > 0 {
+		note = fmt.Sprintf(" (%d marked reviewed)", marked)
+	}
+	reviewNote := ""
+	if reviewErr != nil {
+		reviewNote = fmt.Sprintf(" — private-reviewed.json could not be used (%v); fix it to mark findings reviewed", reviewErr)
+	}
+	if len(unmarked) == 0 {
+		return []finding{{"ok", "private", fmt.Sprintf("nothing found in %d files%s%s", files, note, reviewNote)}}
 	}
 	var parts []string
-	for i, l := range leaks {
-		if i == 3 {
-			break
-		}
+	for _, l := range unmarked {
 		if l.line == 0 {
 			parts = append(parts, l.file+" — "+l.kind)
 		} else {
 			parts = append(parts, fmt.Sprintf("%s:%d — %s", l.file, l.line, l.kind))
 		}
 	}
-	text := strings.Join(parts, "; ")
-	if len(leaks) > 3 {
-		text += fmt.Sprintf(" (%d findings)", len(leaks))
-	}
+	text := strings.Join(parts, "; ") + note + reviewNote
 	return []finding{{"missing", "private", text + " — remove it before the post or the repository is public"}}
 }
 

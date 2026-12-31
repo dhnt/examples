@@ -191,13 +191,19 @@ func resolveClock(flagNow string) (time.Time, error) {
 	return t, nil
 }
 
-func resolveStatePath(explicit, challengeID string) (string, error) {
+func resolveStatePath(explicit, challengeID, rulesPath string, rules *RulesDoc) (string, error) {
 	if strings.TrimSpace(explicit) != "" {
 		return explicit, nil
 	}
 	base := DefaultStateDir()
 	if challengeID != "" {
 		return filepath.Join(base, SlugifyID(challengeID), "state.json"), nil
+	}
+	if rules != nil {
+		if found := findChallengeFolder(base, rulesPath, rules.Name, rules.URL); found != "" {
+			return filepath.Join(base, found, "state.json"), nil
+		}
+		return "", fmt.Errorf("no challenge state matches %q (%s) in %q; run `challenge-guide init --rules %s` to start it, or pass `--id CHALLENGE_ID` for an existing folder", rules.Name, rules.URL, base, rulesPath)
 	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
@@ -222,7 +228,25 @@ func resolveStatePath(explicit, challengeID string) (string, error) {
 }
 
 func loadContext(f *parsedFlags) (string, *StateDoc, map[string]any, *RulesDoc, error) {
-	statePath, err := resolveStatePath(f.state, f.id)
+	// A verb given --rules finds the challenge's own folder by its url (or,
+	// for a folder written before url tracking existed, by the same
+	// rules_path or challenge_name) — even when exactly one folder exists,
+	// so passing another challenge's rules never resumes or advances it.
+	var callerRules *RulesDoc
+	var rulesPath string
+	if strings.TrimSpace(f.rules) != "" {
+		rulesPath = f.rules
+		if abs, aerr := filepath.Abs(f.rules); aerr == nil {
+			rulesPath = abs
+		}
+		var err error
+		callerRules, err = LoadRules(f.rules)
+		if err != nil {
+			return "", nil, nil, nil, err
+		}
+	}
+
+	statePath, err := resolveStatePath(f.state, f.id, rulesPath, callerRules)
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
@@ -230,13 +254,20 @@ func loadContext(f *parsedFlags) (string, *StateDoc, map[string]any, *RulesDoc, 
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	rulesPath := f.rules
-	if rulesPath == "" {
-		rulesPath = st.RulesPath
+	if callerRules != nil && !challengeMatches(st, rulesPath, callerRules.Name, callerRules.URL) {
+		identity := strings.TrimSpace(st.ChallengeURL)
+		if identity == "" {
+			identity = st.ChallengeName
+		}
+		return "", nil, nil, nil, fmt.Errorf("state file %q belongs to %s, not %s (%s); pass the matching --rules FILE or a distinct --id, or run `challenge-guide init --rules %s` to start that challenge", statePath, identity, callerRules.Name, callerRules.URL, rulesPath)
 	}
-	rules, err := LoadRules(rulesPath)
-	if err != nil {
-		return "", nil, nil, nil, err
+
+	rules := callerRules
+	if rules == nil {
+		rules, err = LoadRules(st.RulesPath)
+		if err != nil {
+			return "", nil, nil, nil, err
+		}
 	}
 	return statePath, st, extra, rules, nil
 }
@@ -470,19 +501,15 @@ func cmdInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 		modeReason = fmt.Sprintf("team policy is `not found` in rules.json (you must check the official page); selected mode `%s`", mode)
 	}
 
-	chalID := f.id
-	if chalID == "" {
-		base := filepath.Base(filepath.Dir(f.rules))
-		if base != "" && base != "." && base != "data" && base != "testdata" && base != "challenges" {
-			chalID = SlugifyID(base)
-		} else {
-			chalID = SlugifyID(rules.Name)
-		}
-	} else {
-		chalID = SlugifyID(chalID)
-	}
+	// The state folder is named after the challenge itself (G-02), never
+	// after the rules file's path: a copy of the same rules.json sitting
+	// in a differently named folder must resolve to the same chalID. A
+	// challenge is known by its url: an existing folder recording the same
+	// url is reused whatever it is named, before falling back to the
+	// name-derived slug (disambiguated by the url's hash on collision).
+	chalID := ResolveChallengeID(DefaultStateDir(), f.id, f.rules, rules.Name, rules.URL)
 
-	statePath, err := resolveStatePath(f.state, chalID)
+	statePath, err := resolveStatePath(f.state, chalID, "", nil)
 	if err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
@@ -490,10 +517,27 @@ func cmdInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	var preservedSent []string
 	var preservedExtra map[string]any
 	if _, serr := os.Stat(statePath); serr == nil {
+		prevSt, prevExtra, lerr := LoadState(statePath)
+		if lerr == nil && strings.TrimSpace(prevSt.ChallengeURL) == "" && strings.TrimSpace(rules.URL) != "" && challengeMatches(prevSt, f.rules, rules.Name, rules.URL) {
+			// Found by rules_path or challenge_name only (a folder written
+			// before url tracking existed): record the url now, so later
+			// lookups find it by url and init never opens a second folder.
+			prevSt.ChallengeURL = rules.URL
+			if err := SaveState(statePath, prevSt, prevExtra); err != nil {
+				return failMsg(stderr, 1, err.Error())
+			}
+		}
+		if lerr == nil && !challengeMatches(prevSt, f.rules, rules.Name, rules.URL) {
+			identity := strings.TrimSpace(prevSt.ChallengeURL)
+			if identity == "" {
+				identity = prevSt.ChallengeName
+			}
+			return failMsg(stderr, 2, fmt.Sprintf("state file %q belongs to a different challenge (%s, not %s); pass a distinct --id, or re-run without --id so the challenge's own folder is found by url", statePath, identity, rules.URL))
+		}
 		if !f.restart {
 			return failMsg(stderr, 2, fmt.Sprintf("state file %q already exists; run `challenge-guide status` or `challenge-guide next` to resume (or pass `--restart` to reset stage progress)", statePath))
 		}
-		if prevSt, prevExtra, lerr := LoadState(statePath); lerr == nil {
+		if lerr == nil {
 			preservedSent = prevSt.Sent
 			preservedExtra = prevExtra
 		}
@@ -512,6 +556,7 @@ func cmdInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 		Schema:         StateSchema,
 		ChallengeID:    chalID,
 		ChallengeName:  rules.Name,
+		ChallengeURL:   rules.URL,
 		RulesPath:      f.rules,
 		RulesReadOn:    rules.ReadOn,
 		RulesFreshness: fresh,
@@ -740,6 +785,18 @@ func requireMinStage(st *StateDoc, want string, fix string) error {
 	return nil
 }
 
+// requireRulesConfirmed names the real block (G-17) when stage 1 is not
+// confirmed yet, instead of letting a later stage's command (e.g. `plan
+// set`, `demo set`) take the blame for a command that is really waiting
+// on `rules confirm`. A draft post.md may still be written by hand; only
+// reaching a recorded `validate` result waits for this.
+func requireRulesConfirmed(st *StateDoc, statePath string) error {
+	if !st.EligibilityConfirmed {
+		return fmt.Errorf("stage 1 (`rules`) is not confirmed yet; only the person can run `challenge-guide rules confirm --state %s` — do that first (a draft post.md may still be written by hand before then)", statePath)
+	}
+	return nil
+}
+
 func resolvePromptID(rules *RulesDoc, explicit, current string) (string, error) {
 	pid := CleanText(explicit)
 	if pid == "" {
@@ -832,7 +889,7 @@ func cmdIdeaPropose(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int
 
 func cmdIdeaChoose(f *parsedFlags, now time.Time, guideDir, examplesDir string, stdout, stderr io.Writer) int {
 	if f.ideaID == "" && f.sessionID == "" && f.id != "" && f.state == "" {
-		cand, rerr := resolveStatePath("", f.id)
+		cand, rerr := resolveStatePath("", f.id, "", nil)
 		if rerr != nil {
 			return failMsg(stderr, 2, fmt.Sprintf("use `--idea %s` to pick an idea (`--id` selects the challenge folder); run `challenge-guide idea choose --idea %s`", f.id, f.id))
 		}
@@ -1161,6 +1218,9 @@ func cmdBuildCheck(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int 
 	if err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	if err := requireRulesConfirmed(st, statePath); err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
 	if err := requireMinStage(st, "build", fmt.Sprintf("set dates first with `challenge-guide plan set --ready-on YYYY-MM-DD --state %s`", statePath)); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
@@ -1314,6 +1374,9 @@ func cmdWriteInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	if err := requireRulesConfirmed(st, statePath); err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
 	if err := requireMinStage(st, "write", fmt.Sprintf("complete stage 5 (`challenge-guide demo set --state %s`) first", statePath)); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
@@ -1376,6 +1439,12 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	if err := requireRulesConfirmed(st, statePath); err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
+	if err := requireMinStage(st, "write", fmt.Sprintf("complete stage 5 (`challenge-guide demo set --state %s`) first", statePath)); err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
 	if f.entryDir != "" {
 		if abs, aerr := filepath.Abs(f.entryDir); aerr == nil {
 			st.EntryDir = abs
@@ -1408,6 +1477,9 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr io.Writer) int {
 	statePath, st, extra, rules, err := loadContext(f)
 	if err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
+	if err := requireRulesConfirmed(st, statePath); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
 	if st.EntryDir == "" {
@@ -1479,12 +1551,20 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 		}
 	}
 
-	// Guide's own enforcement: private/secret scan on entry/ (post + code), required ## headings, clean git tree, and full contract coverage.
+	// Guide's own enforcement: private/secret scan on entry/ (post + code,
+	// mark-aware — the same scanner and reader of private-reviewed.json
+	// `write done` already ran), required ## headings, clean git tree,
+	// and full contract coverage.
 	var extraMissing []string
-	if privFindings, serr := ScanEntryPrivateFindings(st.EntryDir, st.Build.RepoDir); serr == nil && len(privFindings) > 0 {
-		limit := minInt(len(privFindings), 3)
-		extraMissing = append(extraMissing, fmt.Sprintf("missing private: %s — remove private data or secrets before publishing", strings.Join(privFindings[:limit], "; ")))
-		missingNames["private"] = true
+	if !missingNames["private"] {
+		// A second opinion only when validate.bsh's own run did not
+		// already report private — else the same finding would be
+		// printed twice, once per scanner.
+		if privFindings, serr := ScanEntryPrivateFindings(st.EntryDir, st.Build.RepoDir); serr == nil && len(privFindings) > 0 {
+			limit := minInt(len(privFindings), 3)
+			extraMissing = append(extraMissing, fmt.Sprintf("missing private: %s — remove private data or secrets before publishing", strings.Join(privFindings[:limit], "; ")))
+			missingNames["private"] = true
+		}
 	}
 	if secProblems, serr := CheckRequiredPostSections(rules, st.PromptID, filepath.Join(st.EntryDir, "post.md")); serr == nil && len(secProblems) > 0 {
 		extraMissing = append(extraMissing, fmt.Sprintf("missing sections: %s", strings.Join(secProblems, "; ")))

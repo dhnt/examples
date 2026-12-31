@@ -2,6 +2,8 @@ package challengeguide
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,6 +218,7 @@ type StateDoc struct {
 	Schema               string          `json:"schema"`
 	ChallengeID          string          `json:"challenge_id"`
 	ChallengeName        string          `json:"challenge_name"`
+	ChallengeURL         string          `json:"challenge_url,omitempty"`
 	RulesPath            string          `json:"rules_path"`
 	RulesReadOn          string          `json:"rules_read_on"`
 	RulesFreshness       string          `json:"rules_freshness"`
@@ -633,6 +636,102 @@ func SlugifyID(s string) string {
 		return "challenge"
 	}
 	return out
+}
+
+// hasLatinLetter reports whether s contains an ASCII letter.
+func hasLatinLetter(s string) bool {
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+// shortURLHash returns six hex characters derived from url, used to keep
+// two challenges whose name-derived folder would otherwise collide apart
+// (SlugifyID strips everything but ASCII letters and digits, so two
+// non-Latin names both fall back to "challenge" without this).
+func shortURLHash(url string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(url)))
+	return hex.EncodeToString(sum[:])[:6]
+}
+
+// challengeMatches reports whether st belongs to the challenge identified
+// by rulesPath (the caller's rules.json, absolute), name, and url: by url
+// when st has recorded one, else by the same rules_path or challenge_name
+// — so a folder written before url tracking existed is still recognized
+// as the same challenge instead of being treated as a stranger's.
+func challengeMatches(st *StateDoc, rulesPath, name, url string) bool {
+	if st == nil {
+		return false
+	}
+	url = strings.TrimSpace(url)
+	if stURL := strings.TrimSpace(st.ChallengeURL); stURL != "" {
+		return url != "" && stURL == url
+	}
+	rulesPath = strings.TrimSpace(rulesPath)
+	if stRulesPath := strings.TrimSpace(st.RulesPath); rulesPath != "" && stRulesPath != "" && rulesPath == stRulesPath {
+		return true
+	}
+	name = strings.TrimSpace(name)
+	return name != "" && strings.TrimSpace(st.ChallengeName) == name
+}
+
+// findChallengeFolder looks for an existing state.json directly under base
+// matching the challenge identified by rulesPath, name and url (G-02):
+// first by challenge_url, whatever the folder is named; else — for a
+// folder written before url tracking existed — by the same rules_path or
+// challenge_name, so it is found rather than started a second time.
+// Returns the folder's base name, or "" when none matches.
+func findChallengeFolder(base, rulesPath, name, url string) string {
+	if strings.TrimSpace(url) == "" && strings.TrimSpace(name) == "" && strings.TrimSpace(rulesPath) == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		st, _, lerr := LoadState(filepath.Join(base, e.Name(), "state.json"))
+		if lerr != nil || st == nil {
+			continue
+		}
+		if challengeMatches(st, rulesPath, name, url) {
+			return e.Name()
+		}
+	}
+	return ""
+}
+
+// ResolveChallengeID picks the challenge's state folder name (G-02):
+// explicitID when given, else a folder already matching this challenge
+// (by url, or — for one written before url tracking existed — by the
+// same rules_path or challenge_name), whatever it is named, else the slug
+// of name — with six characters of url's hash appended when that slug
+// already belongs to a different challenge, or has no Latin letters to
+// begin with (so two such challenges cannot collide on the same fallback
+// folder).
+func ResolveChallengeID(base, explicitID, rulesPath, name, url string) string {
+	if explicitID != "" {
+		return SlugifyID(explicitID)
+	}
+	if found := findChallengeFolder(base, rulesPath, name, url); found != "" {
+		return found
+	}
+	slug := SlugifyID(name)
+	if !hasLatinLetter(name) {
+		return slug + "-" + shortURLHash(url)
+	}
+	if existing, _, lerr := LoadState(filepath.Join(base, slug, "state.json")); lerr == nil {
+		if !challengeMatches(existing, rulesPath, name, url) {
+			return slug + "-" + shortURLHash(url)
+		}
+	}
+	return slug
 }
 
 // LoadState reads a challenge-guide-state-1 file and preserves any unknown top-level JSON fields.

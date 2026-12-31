@@ -38,7 +38,22 @@ fictitious people.
   failed check).
 - G-02 `state.json` defaults to
   `$CHALLENGE_GUIDE_DIR/<challenge-id>/state.json` (or `--state FILE`),
-  written atomically with mode `0600` in a `0700` directory. Updating
+  where `<challenge-id>` is `--id` when given, else the slug of
+  `rules.json`'s own `name` (never the rules file's path or the folder a
+  copy of it happens to sit in, so copying `rules.json` elsewhere never
+  changes the state folder). A challenge is known by its `url`: `init`
+  first looks for an existing folder under `$CHALLENGE_GUIDE_DIR` whose
+  `state.json` already carries that `url` and reuses it, whatever the
+  folder is named (so a folder from before this rule, or one named by a
+  since-changed slug, is still found). Only when no folder carries that
+  `url` does `init` pick the name-derived folder; if that folder already
+  belongs to a different `url`, or the name has no Latin letters (so two
+  unrelated challenges would both fall back to the same name), six
+  characters of the `url`'s hash are appended to keep them apart. Running
+  `init --restart` against a folder whose recorded `url` differs from the
+  current one is refused (exit 2): `--restart` resets a challenge's own
+  progress, never another challenge's. Written atomically with mode
+  `0600` in a `0700` directory. Updating
   `state.json` preserves `sent` and any unknown top-level JSON fields so
   `remind.bsh` can share the exact same file. At `LoadRules`, a missing or
   non-JSON `rules.json`, a `schema` other than `challenge-rules-1` (after
@@ -123,16 +138,24 @@ fictitious people.
   `DIR/post.md` from the chosen prompt in `rules.json` (frontmatter tags
   and `prompt`, required submission attribution line, required `##`
   headings, recorded code/demo links, prior-work credit, and AI
-  disclosure, with no HTML comment placeholders). `write done` records
-  that the person edited the draft in their own voice and advances to
-  `validate`.
+  disclosure, with no HTML comment placeholders). `write done`, gated the
+  same way as `write init` (G-17), scans `entry/` for private data and
+  secrets the same way `validate` will (assertion 19, reading any
+  `private-reviewed.json` marks already in place), refusing while an
+  unmarked finding remains; it then records that the person edited the
+  draft in their own voice and advances to `validate`.
 - G-13 Stage 7 (`validate`): `validate` (with no `--confirm-person` or
   `--online` flag) executes `validate.bsh` (`$CHALLENGE_GUIDE_VALIDATOR`,
   else `<guide-dir>/validate.bsh`) offline on `rules.json`, `entry_dir`,
-  and `prompt_id`, and also runs the guide's own `ScanPrivateFindings` on
-  `entry/` (`post.md` plus `code`/`repo_dir`, following symlinks), checks
-  that every required `##` heading of the chosen prompt has non-empty
-  non-comment content in `post.md`, checks that any git repository in
+  and `prompt_id`, and also runs the guide's own mark-aware scan of
+  `entry/` (`post.md` plus `code`/`repo_dir`, following the entry's own
+  `code` link) — the same scanner and the same reader of
+  `private-reviewed.json` marks that `write done` (G-12) already ran, as
+  a second opinion in case the script is missing, partial, or too
+  lenient; a mark honored by one is honored by the other, so neither
+  fails on a finding the person already confirmed reviewed. `validate`
+  also checks that every required `##` heading of the chosen prompt has
+  non-empty non-comment content in `post.md`, checks that any git repository in
   `code`/`repo_dir` has a clean working tree (`git status --porcelain`),
   and requires an `ok` line for every applicable script check name in the
   validator contract (`date` when `ends` is given, `prompt`, `tags`,
@@ -168,6 +191,14 @@ fictitious people.
   as data (control characters stripped to spaces, never passed to a
   shell). Shipped code, fixtures, and documentation use only fictitious
   people and contain no machine names, addresses, or home paths.
+- G-17 `build check`, `write init`, `write done`, and `validate`, run
+  before stage 1 (`rules`) is confirmed, refuse by naming the real
+  block: that only the person can run `challenge-guide rules confirm`,
+  never a later stage's
+  command such as `plan set` or `demo set`. This refusal gates only the
+  guide's own stage transitions; a person or agent may still draft
+  `post.md` directly, by hand, before `rules confirm` — only reaching
+  `validate`'s recorded result waits for it.
 
 ## remind (`remind.bsh`)
 
@@ -342,20 +373,50 @@ says `missing`; 1 when one does; 2 when nothing could be checked (bad input).
     (the post is not in the challenge's language). Otherwise
     `you must check` ("the script cannot tell").
 19. `private` (post.md and every text file under `code`, skipping `.git`,
-    `node_modules`, `vendor`, `build` and binary files): `ok` when none has
-    a private key or token (the known key shapes, and a `secret`, `token`,
-    `password` or `api key` set to 16 characters or more that is not a
-    placeholder such as `your…`, `example…`, `xxxx…`), an e-mail address
-    (other than at `example.com`, `.org`, `.net`), a home path
-    (`/Users/…`, `/home/…` other than a service account, `C:\Users\…`), a
-    local network address (`localhost` and loopback addresses are not
-    one: setup prose may name them, rule 13 still judges their form), a
-    local machine name, or a secret file
-    (`.env`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `.netrc`). `missing`
-    names file, line and kind of up to three findings and the count, never
-    the finding itself ("remove it before the post or the repository is
-    public").
-20. `images`: every image of the post (`![text](source)` and
+    `node_modules`, `vendor`, `build` and binary files; `code` is reached
+    by following the entry's own `code` link to its target folder, once,
+    so a linked repository is scanned, not silently skipped — inside
+    that target no link is ever followed, wherever it leads, so the walk
+    always ends by itself, even over a folder that links to itself: one
+    that resolves outside the target is named its own finding, "a link
+    outside the entry"; any other link found inside is named "a link,
+    not read". A scan stops at 20,000 files or 200 MB read, whichever
+    comes first, and is `missing` ("too large to check safely..."),
+    never `ok`, beyond that bound. A file or folder under `code` that
+    cannot be read is named on the line, "cannot be read (...)", with
+    the fix, never passed over as `ok`): `ok` when
+    none has a private key or token (the known key shapes, and a
+    `secret`, `token`, `password` or `api key` set to 16 characters or
+    more that is not a placeholder such as `your…`, `example…`,
+    `xxxx…`), an e-mail address (other than at `example.com`, `.org`,
+    `.net`), a home path (`/Users/…`, `/home/…` other than a service
+    account, `C:\Users\…`), a local network address (`localhost` and
+    loopback addresses are not one: setup prose may name them, rule 13
+    still judges their form), a local machine name, or a secret file
+    (`.env`, `*.pem`, `*.key`, `*.p12`, `id_rsa*`, `.netrc`). Every match
+    on a line is judged on its own: a placeholder key or an
+    `example.com` address earlier on a line never hides a real key,
+    address or path later on the same line. `missing` names file, line
+    and kind of every finding, never the finding itself ("remove it
+    before the post or the repository is public"). A person (an agent
+    may only propose it) can mark a finding reviewed and made up in
+    `ENTRY/private-reviewed.json`, one entry per finding bound to its
+    file, line, kind, and a hash of its exact text — the line's text, or
+    for a secret file, a hash of the file's own contents, so editing the
+    file (not just renaming it) asks again; a marked finding with
+    `"confirmed": true` and a matching hash is left out of the `missing`
+    list, an unconfirmed (agent-proposed) entry changes nothing, and a
+    changed line or file no longer matches its hash and is asked about
+    again. Marking one kind on a line never hides another kind on the
+    same line. The line reports how many were marked reviewed (`ok` once
+    every finding is); there is no flag or field that silences every
+    finding at once. A `private-reviewed.json` that cannot be read or
+    parsed is named on the line, with the fix, and drops no finding — it
+    is never ignored in silence. A finding marked reviewed here is
+    honored wherever entries are checked for private data, including
+    `write done` before `validate` ever runs, not only by one of them.
+20. `images`: every image of the post (`![text](source)`, including one
+    whose text itself holds a bracketed `[…]`, and
     `<img alt="text" …>`) has a text, and a source that is a file exists
     beside `post.md`. `missing` names each image without a text ("describe
     the picture") and each missing file. No image: `ok`.
@@ -389,4 +450,9 @@ every HTML comment counts as template text (assertion 11), and none for
 asked for. A machine name without a local suffix (a bare host name) and a
 secret in an unknown shape are not found. Whether a repository is public is
 read from its answer to a signed-out request, which is right for most code
-hosts and no proof.
+hosts and no proof. `validate`'s own private scan (`validate.bsh`) and
+`write done`/`validate`'s guide-side one (`stages.go`) stay two separate
+walks of `code` with the same rules, not one: `validate.bsh`'s runs as a
+standalone Bash# script, a different compiled unit from the package
+`stages.go` is part of, so sharing the one walk is a larger change than
+this fix; each got the same bound, link and unreadable handling instead.
