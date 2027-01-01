@@ -698,3 +698,78 @@ func TestSyntheticFixtureParsingAndSavedCacheExcludeParagraphs(t *testing.T) {
 		t.Fatal("fallback/date not preserved", rows)
 	}
 }
+
+func TestRefreshDateFieldsDoNotCacheOrPrintParagraphs(t *testing.T) {
+	const prose = "Our imaginary island receives a new illustrated seaside story."
+	cases := []struct{ name, body, end, endAt string }{
+		{"monthly paragraph", `<p>Current challenge window · Eastern Time</p><p>Each calendar month. ` + prose + `</p>`, "Each calendar month (Eastern Time)", ""},
+		{"monthly arbitrary zone", `<p>Current challenge window · ` + prose + `</p><p>Each calendar month</p>`, "Each calendar month (time zone not found)", ""},
+		{"unknown window", `<p>Current challenge window · Eastern Time</p><p>Each calendar month except imaginary holidays. ` + prose + `</p>`, "not found", ""},
+		{"due date and paragraph", `<span>Submissions due:</span><span>February 12, 2031. ` + prose + `</span>`, "February 12, 2031 (time zone not found)", ""},
+		{"due timestamp and paragraph", `<span>Submissions due:</span><span>February 12, 2031 at 3:30 PM PST. ` + prose + `</span>`, "February 12, 2031 at 3:30 PM PST", "2031-02-12T15:30:00-08:00"},
+		{"due unknown prose", `<span>Submissions due:</span><span>` + prose + `</span>`, "not found", ""},
+		{"standard deadline", `<p>Contest entry period ends February 12, 2031 at 3:30 PM PST. ` + prose + `</p>`, "February 12, 2031 at 3:30 PM PST", "2031-02-12T15:30:00-08:00"},
+		{"invalid standard deadline", `<p>Contest entry period ends February 32, 2031 at 3:30 PM PST. ` + prose + `</p>`, "not found", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/challenges" {
+					fmt.Fprint(w, `<h2>Active Challenges</h2><a class="challenge-index-card" href="/challenges/synthetic">Synthetic</a><h2>Past Challenges</h2>`)
+					return
+				}
+				fmt.Fprint(w, "<h1>Synthetic dates</h1>"+tc.body)
+			}))
+			defer srv.Close()
+			cfg, err := defaultConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.stateDir = t.TempDir()
+			cfg.today = "2026-12-30"
+			cfg.devtoURL = srv.URL + "/challenges"
+			cfg.devfolioURL = "off"
+			if _, _, err = cfg.refreshCache("dev.to"); err != nil {
+				t.Fatal(err)
+			}
+			cache, _ := cfg.cacheFiles()
+			saved, err := os.ReadFile(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(saved, []byte(prose)) || bytes.Contains(saved, []byte("illustrated seaside")) {
+				t.Fatal("provider sentence cached", string(saved))
+			}
+			var rows []Challenge
+			if err = json.Unmarshal(saved, &rows); err != nil || len(rows) != 1 {
+				t.Fatal(err, string(saved))
+			}
+			if rows[0].End != tc.end || rows[0].EndAt != tc.endAt {
+				t.Fatalf("date fact mismatch: %+v", rows[0])
+			}
+			for _, jsonFlag := range []bool{false, true} {
+				var out bytes.Buffer
+				if err = cfg.renderList(saved, ListMeta{}, "dev.to", true, jsonFlag, &out); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(out.String(), prose) || strings.Contains(out.String(), "illustrated seaside") {
+					t.Fatal("provider sentence printed", out.String())
+				}
+				if !strings.Contains(out.String(), tc.end) {
+					t.Fatal("expected date absent", out.String())
+				}
+			}
+		})
+	}
+}
+
+func TestDevfolioDateFallbacksContainNoProviderText(t *testing.T) {
+	const prose = "Synthetic provider paragraph with no date"
+	if end, stamp := formatDevfolioEnd(prose, "", prose); end != "not found" || stamp != "" {
+		t.Fatal(end, stamp)
+	}
+	end, stamp := formatDevfolioEnd("2031-02-12T15:30:00Z", prose, prose)
+	if end != "2031-02-12 15:30 UTC (UTC)" || stamp != "2031-02-12T15:30:00Z" {
+		t.Fatal(end, stamp)
+	}
+}

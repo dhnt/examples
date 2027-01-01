@@ -281,26 +281,31 @@ func parseDevToChallenge(pageURL, pageHTML, rulesHTML, today string) Challenge {
 
 	// End date with time zone.
 	if m := reDevPeriodEnds.FindStringSubmatch(cleanBody); len(m) == 2 {
-		ch.End = cleanPlainText(m[1])
-		if parsed, ok := parseEnglishDeadlinePST(ch.End); ok {
+		if parsed, ok := parseEnglishDeadlinePST(cleanPlainText(m[1])); ok {
+			ch.End = cleanPlainText(m[1])
 			ch.EndAt = parsed
 		}
 	} else if m := reDevPeriodEnds.FindStringSubmatch(cleanRules); len(m) == 2 {
-		ch.End = cleanPlainText(m[1])
-		if parsed, ok := parseEnglishDeadlinePST(ch.End); ok {
+		if parsed, ok := parseEnglishDeadlinePST(cleanPlainText(m[1])); ok {
+			ch.End = cleanPlainText(m[1])
 			ch.EndAt = parsed
 		}
 	} else if m := reDevMonthlyWindow.FindStringSubmatch(cleanBody); len(m) == 3 {
-		tz := htmlToText(m[1])
-		win := htmlToText(m[2])
-		if win != "" && tz != "" {
-			ch.End = fmt.Sprintf("%s (%s)", win, tz)
+		// Recognize only the recurring window and a known zone label, never
+		// retain the provider's paragraph or arbitrary zone text.
+		zone := "time zone not found"
+		for _, known := range []string{"Eastern Time", "Central Time", "Mountain Time", "Pacific Time", "UTC", "GMT", "PST", "PDT", "EST", "EDT", "CST", "CDT", "MST", "MDT"} {
+			if strings.EqualFold(htmlToText(m[1]), known) {
+				zone = known
+				break
+			}
+		}
+		window, _, _ := strings.Cut(htmlToText(m[2]), ". ")
+		if strings.EqualFold(strings.TrimSuffix(window, "."), "Each calendar month") {
+			ch.End = "Each calendar month (" + zone + ")"
 		}
 	} else if m := reDevSubmissionsDue.FindStringSubmatch(cleanBody); len(m) == 2 {
-		due := htmlToText(m[1])
-		if due != "" {
-			ch.End = due + " (time zone not found)"
-		}
+		ch.End, ch.EndAt = recognizedSubmissionDate(htmlToText(m[1]))
 	}
 
 	// What to build.
@@ -321,6 +326,22 @@ func parseDevToChallenge(pageURL, pageHTML, rulesHTML, today string) Challenge {
 
 	ch.Warning = detectWarning(htmlToText(cleanBody) + " " + htmlToText(cleanRules))
 	return sanitizeChallenge(ch, today)
+}
+
+// Only recognized date facts survive a submissions span; explanatory sentences
+// are not cache fields. Unrecognized dates do not acquire invented precision.
+func recognizedSubmissionDate(raw string) (string, string) {
+	first, _, _ := strings.Cut(raw, ". ")
+	first = strings.TrimSuffix(strings.TrimSpace(first), ".")
+	if stamp, ok := parseEnglishDeadlinePST(first); ok {
+		return first, stamp
+	}
+	for _, layout := range []string{"January 2, 2006", "Jan 2, 2006", "2006-01-02"} {
+		if t, err := time.Parse(layout, first); err == nil {
+			return t.Format("January 2, 2006") + " (time zone not found)", ""
+		}
+	}
+	return "not found", ""
 }
 
 var tzOffsets = map[string]string{
@@ -659,7 +680,7 @@ func formatDevfolioEnd(endsAt, regEndsAt, tzName string) (string, string) {
 	}
 	t, err := time.Parse(time.RFC3339, strings.TrimSpace(endsAt))
 	if err != nil {
-		return cleanPlainText(endsAt), ""
+		return "not found", ""
 	}
 	tz := cleanPlainText(tzName)
 	var loc *time.Location
@@ -668,9 +689,7 @@ func formatDevfolioEnd(endsAt, regEndsAt, tzName string) (string, string) {
 	}
 	if loc == nil {
 		loc = time.UTC
-		if tz == "" {
-			tz = "UTC"
-		}
+		tz = "UTC" // Unknown provider labels must not enter cached display text.
 	}
 	inLoc := t.In(loc)
 	abbr, _ := inLoc.Zone()
