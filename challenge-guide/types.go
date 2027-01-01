@@ -196,6 +196,7 @@ type ValidationState struct {
 }
 
 type SubmissionState struct {
+	ReceiptFile   string `json:"receipt_file,omitempty"`
 	PublishedURL  string `json:"published_url,omitempty"`
 	SideFormsDone bool   `json:"side_forms_done,omitempty"`
 	SubmittedAt   string `json:"submitted_at,omitempty"`

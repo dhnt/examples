@@ -677,7 +677,7 @@ func nextActionSummary(st *StateDoc, rules *RulesDoc, statePath string) (who str
 		return "person", fmt.Sprintf("STOP: sign in to %s in your own browser, fill in the form, accept official terms, and publish yourself; afterward record the link with `challenge-guide record-submitted --url HTTPS_URL --state %s`.", rules.Site, statePath), true
 	case "look back":
 		if st.Completed {
-			return "person", fmt.Sprintf("All 9 stages complete (published: %s). Winners date: %s.", st.Submission.PublishedURL, valueOrNotFound(rules.WinnersOn)), false
+			return "person", fmt.Sprintf("All 9 stages complete (published: %s). Winners date: %s.", submissionReference(st.Submission), valueOrNotFound(rules.WinnersOn)), false
 		}
 		return "person+agent", fmt.Sprintf("Record lessons and any guide repair with `challenge-guide look-back --lesson TEXT --repair TEXT --state %s`.", statePath), false
 	default:
@@ -1241,7 +1241,11 @@ func cmdBuildCheck(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int 
 	}
 
 	var problems []string
-	for _, reqFile := range []string{"LICENSE", "README.md"} {
+	requiredFiles := []string{"LICENSE", "README.md"}
+	if PDFOnly(rules, st.PromptID) {
+		requiredFiles = nil
+	}
+	for _, reqFile := range requiredFiles {
 		fi, ferr := os.Stat(filepath.Join(dir, reqFile))
 		if ferr != nil || fi.Size() == 0 {
 			problems = append(problems, fmt.Sprintf("missing or empty %s in %s", reqFile, dir))
@@ -1276,7 +1280,7 @@ func cmdBuildCheck(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int 
 	}
 
 	freshOK := f.freshCloneOK || st.Build.FreshCloneOK
-	if !freshOK {
+	if !freshOK && !PDFOnly(rules, st.PromptID) {
 		problems = append(problems, "fresh-clone README run not confirmed; run the README steps in a clean temporary clone, then pass `--fresh-clone-ok`")
 	}
 
@@ -1297,7 +1301,7 @@ func cmdBuildCheck(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int 
 		RepoURL:       CleanText(f.repoURL),
 		FirstCommitAt: earliest,
 		CodeCommit:    head,
-		FreshCloneOK:  true,
+		FreshCloneOK:  freshOK,
 		PriorWork:     prior,
 		CheckedAt:     now.UTC().Format(time.RFC3339),
 	}
@@ -1309,12 +1313,20 @@ func cmdBuildCheck(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int 
 }
 
 func cmdDemoSet(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
-	statePath, st, extra, _, err := loadContext(f)
+	statePath, st, extra, rules, err := loadContext(f)
 	if err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
 	if err := requireMinStage(st, "demo", fmt.Sprintf("pass `challenge-guide build check --state %s` first", statePath)); err != nil {
 		return failMsg(stderr, 2, err.Error())
+	}
+	if PDFOnly(rules, st.PromptID) {
+		st.Demo.Kind = "not applicable"
+		if StageIndex(st.Stage) < StageIndex("write") {
+			st.Stage = "write"
+		}
+		st.AddEvent(now, "demo not applicable under confirmed PDF-only rules; advanced to stage 6 (write)")
+		return finishState(f, statePath, st, extra, stdout, stderr, "Stage 6/9 [write] — demo not required by these rules.")
 	}
 	if !f.roughApproved && !st.Demo.RoughDraftApproved {
 		return failMsg(stderr, 2, "person must approve the storyboard/rough draft before final demo (`--rough-approved`); use `challenge-guide launch film` or `launch video` for a rough draft first")
@@ -1394,6 +1406,13 @@ func cmdWriteInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return failMsg(stderr, 1, fmt.Sprintf("cannot create entry folder %q: %v", dir, err))
 	}
+	if PDFOnly(rules, st.PromptID) {
+		st.EntryDir = dir
+		st.WriteEditedByPerson = false
+		st.Validation.Passed = false
+		st.AddEvent(now, "PDF-only entry folder selected; no post scaffold required")
+		return finishState(f, statePath, st, extra, stdout, stderr, "Prepare entry.pdf in the entry folder, then run write done; no post is required.")
+	}
 	if st.Demo.File != "" {
 		ext := strings.ToLower(filepath.Ext(st.Demo.File))
 		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" {
@@ -1455,10 +1474,10 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if st.EntryDir == "" {
 		return failMsg(stderr, 2, "entry folder is not set; run `challenge-guide write init --entry-dir DIR` or pass `--entry-dir DIR`")
 	}
-	postPath := filepath.Join(st.EntryDir, "post.md")
+	postPath := entryPrimaryPath(st)
 	fi, ferr := os.Stat(postPath)
 	if ferr != nil || fi.Size() == 0 {
-		return failMsg(stderr, 2, fmt.Sprintf("missing or empty %q; write the post draft first", postPath))
+		return failMsg(stderr, 2, fmt.Sprintf("missing or empty %q; prepare the required entry file first", postPath))
 	}
 	findings, serr := ScanEntryPrivateFindings(st.EntryDir, st.Build.RepoDir)
 	if serr == nil && len(findings) > 0 {
@@ -1469,9 +1488,9 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if StageIndex(st.Stage) < StageIndex("validate") {
 		st.Stage = "validate"
 	}
-	st.AddEvent(now, "person reviewed and finalized post.md prose; advanced to stage 7 (validate)")
+	st.AddEvent(now, "person reviewed and finalized entry; advanced to stage 7 (validate)")
 	return finishState(f, statePath, st, extra, stdout, stderr,
-		fmt.Sprintf("Stage 7/9 [validate] — post ready for validation (`challenge-guide validate --state %s`).", statePath))
+		fmt.Sprintf("Stage 7/9 [validate] — entry ready for validation (`challenge-guide validate --state %s`).", statePath))
 }
 
 func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr io.Writer) int {
@@ -1699,7 +1718,7 @@ func cmdSubmit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if !unlocked {
 		return failMsg(stderr, 1, "Submit is NOT offered:\n  - "+strings.Join(reasons, "\n  - "))
 	}
-	postPath := filepath.Join(st.EntryDir, "post.md")
+	postPath := entryPrimaryPath(st)
 	if f.jsonOut {
 		return writeJSON(stdout, map[string]any{
 			"agent_stops_here": true,
@@ -1716,13 +1735,13 @@ func cmdSubmit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Stage 8/9 [submit] — STOP: person-only step for %s (%s)\n", rules.Name, timeRemainingWords(rules, now))
 	fmt.Fprintln(stdout, "  The agent never signs in, fills in forms, accepts terms, votes, comments, or publishes.")
 	fmt.Fprintf(stdout, "  1. Open %s in your own browser and sign in to your own account.\n", rules.URL)
-	fmt.Fprintf(stdout, "  2. Fill in the submission form yourself with your validated post (%s, sha256=%s) and upload any media.\n", postPath, shortHash(st.Validation.PostSHA256))
+	fmt.Fprintf(stdout, "  2. Fill in the submission form yourself with your validated entry (%s, sha256=%s) and upload any media.\n", postPath, shortHash(st.Validation.PostSHA256))
 	if len(rules.RulesURLs) > 0 {
 		fmt.Fprintf(stdout, "  3. Read and accept the official rules (%s) and complete any sponsor side form.\n", strings.Join(rules.RulesURLs, ", "))
 	} else {
 		fmt.Fprintln(stdout, "  3. Read and accept the challenge terms and complete any side form.")
 	}
-	fmt.Fprintln(stdout, "  4. Click Publish yourself, then record the live URL:")
+	fmt.Fprintln(stdout, "  4. Complete submission yourself, then record its live URL (PDF-only entries may use --file RECEIPT):")
 	fmt.Fprintf(stdout, "     challenge-guide record-submitted --url https://... --state %s\n", statePath)
 	return 0
 }
@@ -1736,19 +1755,30 @@ func cmdRecordSubmitted(f *parsedFlags, now time.Time, stdout, stderr io.Writer)
 	if !unlocked {
 		return failMsg(stderr, 1, "cannot record submission while Submit gate is locked:\n  - "+strings.Join(reasons, "\n  - "))
 	}
-	if err := CheckPublicHTTPS(f.url); err != nil {
-		return failMsg(stderr, 2, fmt.Sprintf("--url is required: %v", err))
+	receipt := ""
+	if f.file != "" && PDFOnly(rules, st.PromptID) {
+		info, err := os.Lstat(f.file)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return failMsg(stderr, 2, "--file must name a non-empty regular local submission receipt")
+		}
+		receipt, err = filepath.Abs(f.file)
+		if err != nil {
+			return failMsg(stderr, 2, err.Error())
+		}
+	} else if err := CheckPublicHTTPS(f.url); err != nil {
+		return failMsg(stderr, 2, fmt.Sprintf("provide --url HTTPS_URL (or --file RECEIPT for a PDF-only submission): %v", err))
 	}
 	st.Submitted = true
 	st.Submission = SubmissionState{
 		PublishedURL:  strings.TrimSpace(f.url),
+		ReceiptFile:   receipt,
 		SideFormsDone: f.sideFormsDone,
 		SubmittedAt:   now.UTC().Format(time.RFC3339),
 	}
 	st.Stage = "look back"
-	st.AddEvent(now, fmt.Sprintf("person published entry at %s; pre-submit reminders stopped, winners reminder kept; advanced to stage 9 (look back)", st.Submission.PublishedURL))
+	st.AddEvent(now, fmt.Sprintf("person published entry at %s; pre-submit reminders stopped, winners reminder kept; advanced to stage 9 (look back)", submissionReference(st.Submission)))
 	return finishState(f, statePath, st, extra, stdout, stderr,
-		fmt.Sprintf("Stage 9/9 [look back] — recorded published entry %s.\nPre-deadline reminders stop; winners-day reminder (%s) stays active.", st.Submission.PublishedURL, valueOrNotFound(rules.WinnersOn)))
+		fmt.Sprintf("Stage 9/9 [look back] — recorded published entry %s.\nPre-deadline reminders stop; winners-day reminder (%s) stays active.", submissionReference(st.Submission), valueOrNotFound(rules.WinnersOn)))
 }
 
 func cmdLookBack(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
@@ -1779,7 +1809,7 @@ func cmdLookBack(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 		}
 		var kb strings.Builder
 		kb.WriteString(fmt.Sprintf("# Look back: %s\n\n", rules.Name))
-		kb.WriteString(fmt.Sprintf("- Published entry: %s\n", st.Submission.PublishedURL))
+		kb.WriteString(fmt.Sprintf("- Published entry: %s\n", submissionReference(st.Submission)))
 		kb.WriteString(fmt.Sprintf("- Winners announced: %s\n", valueOrNotFound(rules.WinnersOn)))
 		for _, l := range st.LookBack.Lessons {
 			kb.WriteString(fmt.Sprintf("- Lesson: %s\n", l))

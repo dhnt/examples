@@ -67,3 +67,18 @@ GOWORK=off bashy go test ./...
 ```
 
 All tests run offline with stand-in scripts, fixed clocks, and fictitious participants.
+
+### PDF-only challenges
+
+For a prompt requiring only a PDF, use `needs: ["pdf"]` with empty tags and
+required sections. `build check --repo-dir DIR` checks the working folder;
+`demo set` records that no demo is required. `write init --entry-dir DIR`
+selects the folder without creating a post. Put the completed document at
+`DIR/entry.pdf`, then run `write done` and `validate` as usual.
+
+Validation checks PDF header/end markers and reports content review as a
+person-only check; it cannot inspect rendering, embedded material or PDF
+metadata. Unknown required output types block validation. The person must
+review all reported checks before confirming and submitting. Afterwards,
+a private local receipt can be recorded with `record-submitted --file
+RECEIPT` when the submission has no public URL. No command sends the PDF.

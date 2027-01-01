@@ -1482,6 +1482,36 @@ func privateLines(entryDir string, p post) []finding {
 	return []finding{{"missing", "private", text + " — remove it before the post or the repository is public"}}
 }
 
+// Every declared output must have an explicit result. Unknown outputs fail closed.
+func outputLines(chosen map[string]any, entryDir string) []finding {
+ var fs []finding
+ for _, need := range list(chosen, "needs") {
+  switch need {
+  case "public_code", "demo", "post":
+  case "pdf":
+   path := filepath.Join(entryDir, "entry.pdf")
+   info, err := os.Lstat(path)
+   if err != nil || !info.Mode().IsRegular() {
+    fs = append(fs, finding{"missing", "pdf", "provide a regular entry.pdf in the entry folder"})
+    continue
+   }
+   raw, err := os.ReadFile(path)
+   if err != nil || !bytes.HasPrefix(raw, []byte("%PDF-")) || !bytes.Contains(raw, []byte("%%EOF")) {
+    fs = append(fs, finding{"missing", "pdf", "entry.pdf is unreadable or lacks PDF header/end markers"})
+   } else {
+    fs = append(fs, finding{"ok", "pdf", "entry.pdf present with PDF header/end markers"}, finding{"you must check", "pdf content", "open entry.pdf and review rendering, rules, privacy, metadata and embedded content; structural checks do not inspect PDF contents"})
+   }
+  default:
+   fs = append(fs, finding{"missing", "output", "unsupported required output " + need + "; add an explicit validator check before proceeding"})
+  }
+ }
+ return fs
+}
+
+func pdfOnly(chosen map[string]any) bool {
+ return needs(chosen, "pdf") && !needs(chosen, "post") && !needs(chosen, "public_code") && !needs(chosen, "demo") && len(list(chosen, "tags")) == 0 && len(list(chosen, "required_sections")) == 0
+}
+
 // Validate runs every check; the first line of the answer is the exit
 // code and the rest is the report.
 func Validate(rulesPath, entryDir, promptID, online string) string {
@@ -1489,9 +1519,6 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 	rules, bad := loadRules(rulesPath)
 	if bad != "" {
 		return quit(bad)
-	}
-	if _, err := os.Stat(filepath.Join(entryDir, "post.md")); err != nil {
-		return quit("entry folder has no post.md: " + entryDir)
 	}
 	if promptID != "" && !hasPrompt(rules, promptID) {
 		return quit("no prompt " + promptID + " in the rules file")
@@ -1504,6 +1531,21 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 	if bad != "" {
 		return quit(bad)
 	}
+	// A document-only entry names its prompt explicitly (or has one unambiguous prompt).
+ var documentPrompt map[string]any
+ for _, pr := range prompts(rules) {
+  if str(pr, "id") == promptID || (promptID == "" && len(prompts(rules)) == 1) { documentPrompt = pr }
+ }
+ if documentPrompt != nil && pdfOnly(documentPrompt) {
+  fs = append(fs, finding{"ok", "prompt", str(documentPrompt, "id")})
+  fs = append(fs, outputLines(documentPrompt, entryDir)...)
+  fs = append(fs, finding{"you must check", "document rules", "review language, attribution, AI disclosure and entry-count limits against the rules"})
+  fs = append(fs, personLines(rules)...)
+  return finish(firstLine(rules, clock), fs)
+ }
+	if _, err := os.Stat(filepath.Join(entryDir, "post.md")); err != nil {
+		return quit("entry folder has no post.md: " + entryDir)
+	}
 	p, bad := readPost(filepath.Join(entryDir, "post.md"))
 	if bad != "" {
 		return quit(bad)
@@ -1511,6 +1553,7 @@ func Validate(rulesPath, entryDir, promptID, online string) string {
 	chosen, fs2 := choosePrompt(rules, p, promptID)
 	fs = append(fs, fs2...)
 	if chosen != nil {
+		fs = append(fs, outputLines(chosen, entryDir)...)
 		fs = append(fs, tagLines(chosen, p)...)
 		fs = append(fs, sectionLines(chosen, p)...)
 		fs = append(fs, oneEntryLine(rules, chosen, entryDir)...)

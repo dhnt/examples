@@ -456,3 +456,37 @@ walks of `code` with the same rules, not one: `validate.bsh`'s runs as a
 standalone Bash# script, a different compiled unit from the package
 `stages.go` is part of, so sharing the one walk is a larger change than
 this fix; each got the same bound, link and unreadable handling instead.
+
+## Rule-dependent document outputs
+
+The following qualifies G-10 through G-15 and the post-oriented validator
+checks above. A prompt with `needs: ["pdf"]`, no `post`, `public_code` or
+`demo` need, and no tags or required post sections is PDF-only. Other
+prompts retain the existing post contract.
+
+- Build checks the supplied folder and privacy, but does not require
+  LICENSE, README or fresh-clone confirmation for a PDF-only entry.
+- Demo records “not applicable”; Writing selects the entry folder without
+  scaffolding a post. `write done` requires a non-empty `entry.pdf`.
+- The validator requires a regular, readable `entry.pdf` with PDF header
+  and end markers. This is a structural check, not a PDF parser or content
+  review. Rendering, metadata, embedded content, privacy and conformance
+  remain named person checks, as do language, attribution, AI disclosure
+  and entry-count limits. The guide additionally scans the entry folder.
+- Every `needs` value is accounted for. Supported values are `post`,
+  `public_code`, `demo` and `pdf`; an unsupported value is `missing`, never
+  an implicit pass. The guide independently demands the corresponding
+  validator result and rejects unknown requirements.
+- PDF bytes and the entry tree bind validation to the reviewed version.
+  Changes lock submission again. The interactive person-confirmation gate
+  and stop-before-publishing behavior still apply.
+- After the person submits a PDF-only entry, `record-submitted --file
+  RECEIPT` accepts a non-empty regular local receipt instead of a public
+  URL; it records the path and does not send anything. Look back remains
+  available only after recording submission.
+
+`TestRequiredOutputsNeverPassSilently` and `TestPDFOnlyTeamNineStageReplay`
+use made-up data. The replay models person decisions and a receipt solely
+inside the test fixture; it is not evidence of any real submission or
+owner approval. The unreadable-file timing test warms the script build
+cache before its unchanged five-second walk limit.

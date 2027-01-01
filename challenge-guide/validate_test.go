@@ -1033,6 +1033,7 @@ func TestPrivateRuleNamesAnUnreadableFile(t *testing.T) {
 	files := goodFiles()
 	files["code/locked.txt"] = "secret=redacted\n"
 	f := newValFixture(t, goodRules, files)
+	f.run("2027-01-10T10:00:00Z") // warm the build cache before timing the walk
 	locked := filepath.Join(f.entry, "code", "locked.txt")
 	if err := os.Chmod(locked, 0o000); err != nil {
 		t.Fatal(err)

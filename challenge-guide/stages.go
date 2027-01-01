@@ -696,6 +696,27 @@ func MissingValidatorContractChecks(rules *RulesDoc, promptID string, okNames, c
 	} else {
 		requireOKOrCheck("date")
 	}
+	if prompt != nil {
+		for _, need := range prompt.Needs {
+			switch need {
+			case "public_code", "demo", "post":
+			case "pdf":
+				requireOK("pdf")
+				requireOKOrCheck("pdf content")
+			default:
+				missing = append(missing, "missing output: unsupported required output "+need)
+			}
+		}
+	}
+	if PDFOnly(rules, promptID) {
+		requireOK("prompt")
+		requireOKOrCheck("document rules")
+		requireOKOrCheck("age")
+		requireOKOrCheck("team")
+		requireOKOrCheck("own work")
+		requireOKOrCheck("terms")
+		return missing
+	}
 	requireOK("prompt")
 	requireOK("tags")
 	requireOK("sections")
@@ -964,7 +985,7 @@ func CurrentEntryHashes(st *StateDoc) (postHash string, codeCommit string, err e
 	if st.EntryDir == "" {
 		return "", "", errors.New("entry folder is not set; run `challenge-guide write init --entry-dir DIR` first")
 	}
-	postPath := filepath.Join(st.EntryDir, "post.md")
+	postPath := entryPrimaryPath(st)
 	postHash, err = FileSHA256(postPath)
 	if err != nil {
 		return "", "", fmt.Errorf("cannot read %q (%v); run `challenge-guide write init --entry-dir %s`", postPath, err, st.EntryDir)
