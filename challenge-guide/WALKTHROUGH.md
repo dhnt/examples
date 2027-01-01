@@ -1,6 +1,6 @@
 # Agent runbook: “Help me enter a challenge”
 
-**Draft / unaccepted.** This short route follows the completed Yearbook work:
+This short route follows the completed Yearbook work:
 agree an idea, build, show the page, revise, check the exact publication set,
 then hand publication controls to the person. It does not claim the Yearbook
 sessions completed this guide's gates. Earlier scripted rehearsals are not fresh
@@ -22,6 +22,8 @@ Record rules, idea and rough-demo choices only from the person's exact answer
 to the complete question. Never invent an answer, shorten away conditions, or
 run `confirm-person` for them. Work on copies when preparing changes; do not
 replace a live review page's state. Keep private records outside public files.
+
+Do not build before the rules are confirmed and the idea is chosen. Ask before choosing a licence.
 
 ## The nine stages, with the assistant doing the work
 

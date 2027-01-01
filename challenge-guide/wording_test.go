@@ -192,7 +192,7 @@ func TestInstalledSkillContainsRouteWithoutWalkthrough(t *testing.T) {
 	if strings.Contains(EmbeddedSkill, "WALKTHROUGH.md") {
 		t.Fatal("installed skill requires an absent companion")
 	}
-	for _, required := range []string{"ready date", "COMPLETE final draft", "own why and learning words", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "confirm-person", "DRAFT GAP"} {
+	for _, required := range []string{"ready date", "COMPLETE final draft", "own why and learning words", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "confirm-person", "DRAFT GAP", "Do not build before the rules are confirmed and the idea is chosen", "Ask before choosing a licence"} {
 		if !strings.Contains(EmbeddedSkill, required) {
 			t.Fatalf("installed skill missing %q", required)
 		}

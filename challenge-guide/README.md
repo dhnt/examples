@@ -1,12 +1,14 @@
 # challenge-guide
 
-**Draft / unaccepted:** this guide is under review. Passing its checks is not full privacy clearance or permission to publish.
+Passing its checks is not full privacy clearance or permission to publish.
 
 Walk from an online coding or AI challenge's rules to a mechanically checked draft entry in **nine fixed stages** — either **alone** or as a **team** — with one small resumable file per challenge.
 
 `challenge-guide` never signs in, never fills in your browser session, never accepts terms, never votes or comments, and **stops before Submit**. It does not offer **Submit** until the entry validator (`validate.bsh`) and the guide's own privacy, heading, and clean-worktree checks pass and you type `yes` yourself in `confirm-person` on a terminal.
 
 ## For the agent
+
+Do not build before the rules are confirmed and the idea is chosen. Ask before choosing a licence.
 
 The person starts with “Help me enter a challenge.” Follow the short [agent runbook](WALKTHROUGH.md), derived from the completed Yearbook work. Ask one complete plain question at a time, do the technical work, and use `--json` on each operational guide command. Check exit status and stderr: errors may be plain text despite `--json`. Read `status` and `next` after each step; on failure follow the reported command or consult `--help`/`status`, explaining the blocker rather than forwarding a shell checklist.
 

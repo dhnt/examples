@@ -10,7 +10,9 @@ metadata:
 ---
 # challenge-guide — agent-led challenge preparation
 
-**Draft / unaccepted.** This installed skill contains the complete short route below; no external walkthrough file is required. It is drawn from the Yearbook workflow, not proof of guide acceptance. The person says “Help me enter a challenge”; the agent does technical work and asks one complete plain question at a time.
+This installed skill contains the complete short route below; no external walkthrough file is required. It is drawn from the Yearbook workflow, not proof of guide acceptance. The person says “Help me enter a challenge”; the agent does technical work and asks one complete plain question at a time.
+
+Do not build before the rules are confirmed and the idea is chosen. Ask before choosing a licence.
 
 Use existing Bashy/Bash#, Git, the Go toolchain in `go.mod`, and sibling `validate.bsh`. Explain setup changes first. Discover existing viewer/browser tools; show the actual page, exercise its actions, take changes and show it again. Team/media/reminder features remain optional.
 

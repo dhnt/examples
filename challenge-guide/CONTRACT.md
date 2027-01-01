@@ -3,13 +3,14 @@
 Behavioural contract for `challenge-guide` (`challenge-guide.bsh` and its
 standalone Go implementation) and its sibling skill-scripts `remind.bsh`
 and `validate.bsh`, sharing `rules.json` (schema `challenge-rules-1`) and
-`state.json` (schema `challenge-guide-state-1`). This is a **draft / unaccepted**
-contract, not an acceptance receipt or full privacy clearance. Its offline
+`state.json` (schema `challenge-guide-state-1`). This contract is not full privacy clearance or permission to publish. Its offline
 regression command is `GOWORK=off go test ./...` with stand-in data,
 stand-in scripts, fixed clocks, no real schedule or notify calls, and
 fictitious people.
 
 ## Agent and person boundary
+
+Do not build before the rules are confirmed and the idea is chosen. Ask before choosing a licence.
 
 The agent-facing runbook requests `--json` results and checks exit status and
 stderr too: errors can remain plain text and need not contain a next command.

@@ -38,7 +38,8 @@ Ask for a ready date; never silently choose today.
 Record only exact person choices; never run confirm-person for them. Its person
 terminal gate remains required; no chat-only replacement is implemented.
 
-Draft / unaccepted: checks are not full privacy clearance or publication authorization.
+Checks are not full privacy clearance or publication authorization.
+Do not build before the rules are confirmed and the idea is chosen. Ask before choosing a licence.
 See README.md and WALKTHROUGH.md. Pictures/metadata and Git history are not inspected;
 NUL files are skipped; the Go guide also skips ordinary files over 2 MiB and excluded
 folders (.git, node_modules, vendor, build, .cache). Person decisions remain separate.
