@@ -1651,7 +1651,7 @@ $_sr"
                 author_model=$(printf '%s\n' "$agent_json" | jqr 'select(.t? == "node") | .attrs.model // ""' | head -n 1)
                 author_band=$(printf '%s\n' "$agent_json" | jqr 'select(.t? == "node") | .attrs.band // empty' | head -n 1 || true)
                 if [ -z "$author_band" ] || [ "$author_band" = "null" ]; then
-                    author_band=$("$BIN" model show "$author_model" --json 2>/dev/null | jqr 'select(.t? == "node") | .attrs.band // 3' | head -n 1 || printf '3')
+                    author_band=$("$BIN" model show "$author_model" --json 2>/dev/null | jqr '(if .t? == "node" then .attrs.band else .band end) // 3' | head -n 1 || printf '3')
                 fi
                 case "$author_band" in
                     3|4|5) ;;
