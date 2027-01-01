@@ -32,6 +32,26 @@ case "$1 $2" in`, 1)
 	}
 }
 
+func TestDetachedAgentCapabilityCheckSurfacesAttributionError(t *testing.T) {
+	r := newRig(t)
+	detached := strings.Replace(fakeDoor, `case "$1 $2" in`, `case "$1 $2 $3" in
+    "sprint budget capabilities")
+        printf 'bashy sprint: unattributed agent session: an agent id is required\n' >&2
+        exit 2 ;;
+esac
+case "$1 $2" in`, 1)
+	if err := os.WriteFile(r.door, []byte(detached), 0700); err != nil {
+		t.Fatal(err)
+	}
+	out, code := r.run("work", "apply", "owner/crew", "-m", "I can help")
+	if code != 2 || !strings.Contains(out, "unattributed agent session") || strings.Contains(out, "release newer than v1.0.0-rc.63") {
+		t.Fatalf("expected unattributed session error without version misreport: code=%d out=%s", code, out)
+	}
+	if calls := readLog(t, r); strings.Contains(calls, "group\tapply") {
+		t.Fatalf("side effect after unattributed session refusal: %s", calls)
+	}
+}
+
 func TestOrdinarySourceAndTestsArePlainAcrossLanguages(t *testing.T) {
 	plain := []string{"main.go", "tests/unit_test.go", "src/main.py", "lib/widget.ts", "cmd/main.sh", "pkg/x.rs", "internal/a.java", "app/main.jsx", "src/config.go", "src/clock.go", "pkg/workflow.go"}
 	marked := []string{".github/workflows/test.yml", "ci/test.yml", "Makefile", "Jenkinsfile", "CMakeLists.txt", "tasks/release.sh", "package.json", "Package.swift", "Podfile", "go.mod", "package-lock.json", "requirements.txt", "Gemfile", "uv.lock", "gradlew", "scripts/install.sh", "build.sh", "deploy.sh", ".env", "hooks/pre-commit", "LICENSE", "SECURITY.md"}

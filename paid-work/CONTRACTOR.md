@@ -15,8 +15,14 @@ computer; you never get access to the owner's computer or board.
 
 Create your own dhnt.io account at https://dhnt.io/ if needed. Run
 `bashy login` and follow its pairing and sign-in prompts for your account;
-check with `bashy profile show`. Run `bashy gh auth login` and follow the
-GitHub prompts, then check `bashy gh auth status`. Use your own accounts.
+check with `bashy profile show`. Set a card name and allow circle members to
+resolve your profile ID after you accept an invitation:
+
+    bashy profile card set --public "name=YOUR NAME"
+    bashy profile visibility members
+
+Run `bashy gh auth login` and follow the GitHub prompts, then check
+`bashy gh auth status`. Use your own accounts.
 
 Get the commands and register them:
 
@@ -46,9 +52,9 @@ does not retrieve an authoritative job record for you.
 
 ## How you deliver
 
-1. Fork the owner's repository and clone your fork: `bashy gh repo fork OWNER/REPO --clone=false`, then clone and `git switch -c BRANCH`.
-2. Make the change, commit, push the branch to your fork.
-3. Open a pull request against the owner's repository and send the pull request number to the owner through the agreed channel. That number is the whole delivery.
+1. After the owner onboards you and sends a private `paid-work://award/…` link, run `bashy paid-work work start LINK` from the folder where you keep projects. It verifies the owner's circle card, creates or reuses your fork, and checks out the pinned commit on a job branch.
+2. In the printed folder, read the task, make the change, run the agreed checks and commit.
+3. Run `bashy paid-work work submit` in that folder to push your branch and open or update the pull request against the owner's repository, then send the printed pull request number to the owner if asked.
 4. Wait for the owner to allow CI, check and review the pull request, and tell you whether it was accepted or needs changes. You need no board access.
 
 ## If your work is not accepted

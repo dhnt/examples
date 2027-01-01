@@ -1450,9 +1450,21 @@ worker_check() {
 }
 known_bidder() { "$door" agent show "$bidder" >/dev/null 2>&1 || fail "No agent named $bidder, and the name cannot change after the award. Check bashy agent list, or add it: bashy agent add $bidder --tool TOOL --model MODEL." 2; }
 require_checked_delivery_ledger() {
-    capability_doc=$("$door" sprint budget capabilities --json 2>/dev/null) || capability_doc=
+    cap_err=$(mktemp "${TMPDIR:-/tmp}/paid-work-cap.XXXXXX" 2>/dev/null) || cap_err=
+    if [ -n "$cap_err" ]; then
+        capability_doc=$("$door" sprint budget capabilities --json 2>"$cap_err") || capability_doc=
+        capability_msg=$(cat "$cap_err" 2>/dev/null); rm -f "$cap_err"
+    else
+        capability_doc=$("$door" sprint budget capabilities --json 2>/dev/null) || capability_doc=
+        capability_msg=
+    fi
     has_checked_delivery := go.Get(capability_doc, "checked_delivery")
-    [ "$has_checked_delivery" = true ] || fail "Please update bashy to a release newer than v1.0.0-rc.63 before paid work: this ledger cannot record a checked delivery." 2
+    if [ "$has_checked_delivery" != true ]; then
+        case "$capability_msg" in
+            *"unattributed agent session"*) printf '%s\n' "$capability_msg" >&2; exit 2 ;;
+        esac
+        fail "Please update bashy to a release newer than v1.0.0-rc.63 before paid work: this ledger cannot record a checked delivery." 2
+    fi
 }
 if [ "$role" = review ]; then
     need SPRINT "$sprint"; need STORY "$story"; shift 2 2>/dev/null || true

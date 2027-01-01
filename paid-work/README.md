@@ -50,10 +50,11 @@ On each side, register the commands from a checkout of this repository:
        export WEAVE_CONDUCTOR=OWNER_SEAT
        bashy sprint start SPRINT --owner OWNER_SEAT --for 48h
 
-3. Make the team page and the app entry. Your public name and the app's name appear in the public dhnt.io directory when you post.
+3. Make the team page, profile visibility and app entry. Your public name and the app's name appear in the public dhnt.io directory when you post, and `public` visibility lets circle members read your circle card when starting work.
 
        bashy profile card set --public "name=YOUR NAME"
        bashy profile card set --group TEAM "name=TEAM NAME"
+       bashy profile visibility public
        bashy app new APP
 
 4. Create the job, post it and send the team page address to the contractor. The owner's assistant proposes `--min` and `--max` from the sprint's stories and says in one line why those numbers fit the work. The owner confirms the numbers before `job create`. Put the [contractor page](CONTRACTOR.md) link in the summary so applicants find it on the team page.
@@ -94,9 +95,9 @@ Use a future UTC timestamp in RFC 3339 format for `DEADLINE_UTC`.
     bashy paid-work job link SPRINT
     bashy profile card show --circle CIRCLE --json
 
-Add the printed `award-…` tag to your named circle card. The command below replaces the tag list, so include every existing tag you want to keep. For an empty list, use just the new tag. If the card needs a name, include `name=NAME`.
+Add the printed `award-…` tag to your named circle card. The command below replaces the tag list, so include every existing tag you want to keep. For an empty list, use just the new tag. Include `name="YOUR NAME"` so creating a fresh circle card and updating an existing one both succeed.
 
-    bashy profile card set --circle CIRCLE 'tags=EXISTING_TAGS,NEW_TAG'
+    bashy profile card set --circle CIRCLE "name=YOUR NAME" 'tags=EXISTING_TAGS,NEW_TAG'
 
 Send the link privately to the winner. It contains the story title and account IDs in readable form. Keep prices and private details out of the title. Each new link has a fresh random value and omits the budget and bid. Keep the same link for retries. Running `job link` again after the default branch moves pins a different commit. To withdraw a link remove its tag. Agree on any changes before issuing a new link.
 
