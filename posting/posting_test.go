@@ -471,6 +471,31 @@ func TestBundledRecipeFromElsewhere(t *testing.T) {
 		t.Fatal(err, string(out))
 	}
 	x.has(x.page(), "</a> <span>www.facebook.com</span>")
+
+	noLinkDraft, _ := json.Marshal(object{"title": "Go storefront badge", "price": "USD 15-25", "text": "Add a visible SOLD mark and unit test."})
+	x.write("job-draft.json", noLinkDraft)
+	for _, tc := range []struct{ recipe, host, outDir string }{
+		{"recipes/upwork.json", "www.upwork.com", "Upwork page"},
+		{"recipes/contra.json", "contra.com", "Contra page"},
+		{"recipes/fiverr.json", "www.fiverr.com", "Fiverr page"},
+		{"recipes/marketplace.json", "www.facebook.com", "Linkless item"},
+	} {
+		place := "job"
+		if tc.recipe == "recipes/marketplace.json" {
+			place = "item"
+		}
+		out, err := exec.Command("bashy", script, "sheet", tc.recipe, place, "job-draft.json", tc.outDir).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", tc.recipe, err, out)
+		}
+		x.has(x.read(tc.outDir+"/sheet.html"), "<span>"+tc.host+"</span>", "Go storefront badge")
+	}
+
+	emptyLinkDraft, _ := json.Marshal(object{"title": "Desk", "text": "Solid oak", "link": ""})
+	x.write("bad-link.json", emptyLinkDraft)
+	if out, err := exec.Command("bashy", script, "sheet", "recipes/marketplace.json", "item", "bad-link.json", "Bad link").CombinedOutput(); err == nil || !strings.Contains(strings.ToLower(string(out)), "https") {
+		t.Fatalf("expected invalid empty link refusal, got err=%v out=%s", err, out)
+	}
 }
 
 func TestFolderError(t *testing.T) {

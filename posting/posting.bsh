@@ -32,7 +32,7 @@ if [ "$#" = 6 ] && [ "$6" = --json ]; then json=yes
 elif [ "$#" != 5 ]; then fail "$usage"; fi
 site=$2 place=$3 draft=$4 folder=$5
 case "$site" in
-    recipes/marketplace.json|recipes/nextdoor.json) site=$here/$site ;;
+    recipes/contra.json|recipes/fiverr.json|recipes/marketplace.json|recipes/nextdoor.json|recipes/upwork.json) site=$here/$site ;;
 esac
 case "$folder" in
     /*|?:/*|?:\\*|\\\\*) ;;
@@ -108,7 +108,7 @@ jq_bashy -es --arg place "$place" '
    elif ($d.text|type!="string" or (gsub("\n";" ")|plain|not)) then "Enter the text of the post."
    elif ($d|photos|not) then "Choose a readable JPEG or PNG photo beside the draft and list just its filename."
    else ([$check|to_entries[]|.key as $k|.value|problem($k)][0] //
-     (if ($d.link|public_link|not) then "Enter a public HTTPS link." else null end))
+     (if ($d|has("link")) and ($d.link|public_link|not) then "Enter a public HTTPS link." else null end))
    end;
  .[1].draft as $d | issue($d;.[1].check) as $error |
  if $error then {error:$error}
@@ -121,7 +121,7 @@ jq_bashy -es --arg place "$place" '
    {site:$s.site,place:$place,destination:$f.name,page:$f.page,host:($f.page|split("/")[2]),steps:$f.steps,
     source:$f.source,steps_source:($f.steps_source//$f.source),
     limit:($f.limit//$f.encoded_limit),encoded:($f|has("encoded_limit")),
-    text:$d.text,suffix:("\n\n"+$d.link),photos:($d.photos//[])}
+    text:$d.text,suffix:(if $d.link then "\n\n"+$d.link else "" end),photos:($d.photos//[])}
    + (if $f.share then {share:$f.share} else {} end)
  end' -- "$site" "$work/draft" > "$work/fields" 2>/dev/null ||
     fail 'Choose a readable site file and a complete draft.'

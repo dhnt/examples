@@ -30,8 +30,8 @@ source covering the form, steps and limits. Use steps_source to override.
 Sources are HTTPS references or "not checked". Omit unknown limits. Supply
 one positive limit (characters) or encoded_limit (percent-encoded length).
 Only the documented ShareKit form supports share. Status never enables sending.
-Title and price go above the body unless separate fields. Preserve the full
-public link. Block likely private details before rendering. Pattern checks
+Title and price go above the body unless separate fields. Preserve any supplied
+public link in full. Block likely private details before rendering. Pattern checks
 cannot catch everything. Run bashy go test ./... for offline checks.
 
 The first build needs Go 1.25 or later and the pinned Go Unicode tables
