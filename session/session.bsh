@@ -72,7 +72,10 @@ set -euo pipefail
 export BASHY_HINTS=off
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Shared desk modules resolve from the local Go module proxy (desk/register-modules.sh publishes them).
-export GOPROXY="file://${BASHY_GOMOD_PROXY:-${BASHY_HOME:-$HOME/.bashy}/gomod-proxy},${GOPROXY:-https://proxy.golang.org,direct}"
+desk_proxy=${BASHY_GOMOD_PROXY:-${BASHY_HOME:-$HOME/.bashy}/gomod-proxy}
+desk_url=file://$desk_proxy
+[[ ! -f "$here/../desk/register-modules.sh" ]] || desk_url=$(. "$here/../desk/register-modules.sh" --proxy-url "$desk_proxy")
+export GOPROXY="$desk_url,${GOPROXY:-https://proxy.golang.org,direct}"
 export GONOSUMDB="${GONOSUMDB:+$GONOSUMDB,}github.com/qiangli/bashy/examples"
 usage='Usage: session plan|apply|next|done|time|goto|skip|move|pause|resume|status|history|undo|nudge|render|prep|serve|join|stop|demo|go|test [ARGS] [--json]'
 # Registered schemas canonicalize flags before positionals as --name=value.
