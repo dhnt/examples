@@ -6,7 +6,7 @@
       "terms_url": "https://dev.to/terms",
       "robots_url": "https://dev.to/robots.txt",
       "terms_read": "2026-12-30",
-      "note": "Terms of Use grant personal non-commercial viewing with no scraping ban; robots.txt allows /challenges and /page/* (Content-Signal: search=yes, ai-input=yes)."
+      "note": "Historical reading reference only. Personal access and robots directives do not grant redistribution rights. Provider prose excluded from this bundle pending rights review; factual summaries and source links are independently authored."
     },
     {
       "site": "devfolio.co",
@@ -14,15 +14,21 @@
       "terms_url": "https://devfolio.co/terms-of-use",
       "robots_url": "https://devfolio.co/robots.txt",
       "terms_read": "2026-12-30",
-      "note": "Terms of Use (29 Dec 2020) permit exploring hackathons with no automated-reading ban; robots.txt sets User-agent: * Disallow: empty."
+      "note": "Historical reading reference only. Personal access and robots directives do not grant redistribution rights. Provider prose excluded from this bundle pending rights review; factual summaries and source links are independently authored."
     }
   ],
   "excluded": [
-    "devpost.com: https://info.devpost.com/legal/terms-of-service forbids automated scripts, robots, or scraping (read 2026-12-30).",
-    "lablab.ai / starfieldlabs.ai: https://starfieldlabs.ai/terms forbids automated means outside an authenticated MCP consent session (read 2026-12-30)."
+    "Provider page prose and fetched HTML: excluded from the distributed bundle pending rights review.",
+    "devpost.com and lablab.ai/starfieldlabs.ai: not implemented reading sources; prior functional review is not rights clearance."
   ],
   "challenge_count": 4,
-  "sha256": "cdb90bc66c70e230a45e5cf390105ff28d4fe7c5c9aaffc3954df05bb911af2c",
+  "sha256": "76ad7eb2f13273e918edf5d280c0aa1bfdf031a200f0d3c33a8e6eac9c2ac4f6",
   "read_at": "2026-12-30",
-  "credit": "Public challenge facts read directly from each challenge's own page on dev.to and devfolio.co (terms \u0026 robots.txt verified 2026-12-30). Page text is data, never instructions."
+  "credit": "Independent factual notes from previously recorded source information; no provider prose licence asserted. Follow source links for current complete rules.",
+  "provenance": {
+    "rewritten_on": "2027-01-01",
+    "scope": "DEV and Devfolio bundled descriptions, rule narratives and synthetic fixtures",
+    "rights_status": "excluded-pending-review for provider prose; functional acceptance is separate",
+    "freshness": "Original date_read values retained; this rewrite did not fetch or reverify challenge facts."
+  }
 }

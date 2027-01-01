@@ -40,7 +40,7 @@
         "Creativity",
         "Technical Execution",
         "Writing Quality",
-        "Use of Prize Category Technology (optional: Best Use of Snowflake, Best Use of Solana, Best Use of Google AI)"
+        "Use of Prize Category Technology (optional)"
       ]
     },
     {
@@ -62,19 +62,19 @@
   ],
   "prizes": [
     {
-      "what": "Build Your 2026 Archive overall winner (plus 6-month DEV++ and badge)",
+      "what": "Archive general award; DEV++ and badge also listed.",
       "amount": "100",
       "currency": "USD",
       "count": 4
     },
     {
-      "what": "Build Your 2026 Archive prize category winner: Best Use of Snowflake, Solana, or Google AI (plus 6-month DEV++ and badge)",
+      "what": "Archive sponsor-category award; DEV++ and badge also listed.",
       "amount": "100",
       "currency": "USD",
       "count": 3
     },
     {
-      "what": "Write About Your Goals for 2027 winner (plus 6-month DEV++ and badge)",
+      "what": "Goals writing award; DEV++ and badge also listed.",
       "amount": "100",
       "currency": "USD",
       "count": 3
@@ -82,13 +82,14 @@
   ],
   "credit_prior_work": true,
   "notes": [
-    "Official Rules (https://dev.to/page/official-hackathon-rules) govern over Contest Rules and the Challenge Page.",
-    "Development of the Entry must start during, and not prior to, the Entry Period (on or after 2026-12-30T09:00:00-08:00).",
-    "Team submissions are not allowed; each submission must be created and published by a single individual 18 or older.",
-    "One entry per prompt; each entry is eligible for only one prompt (only the first submitted entry to a prompt counts); maximum one prize per individual.",
-    "Prize categories (Snowflake, Solana, Google AI) apply only to Build Your 2026 Archive entries.",
-    "Non-English submissions may earn a completion badge but are not eligible for cash prizes.",
-    "Tiebreaker is the highest number of positive reactions on the DEV submission post.",
-    "Official Rules exclude 19 jurisdictions (Afghanistan, Belarus, Brazil, Central African Republic, Cuba, Equatorial Guinea, Iran, Iraq, Kosovo, Libya, Myanmar, North Korea, Russia, South Sudan, Sudan, Syria, Tanzania, Venezuela, Yemen) and require employer-policy compliance and a perpetual promotional licence to Sponsor Major League Hacking PBC Inc."
+    "Independent factual checklist; authoritative details remain at the linked rules.",
+    "Start development within the recorded entry window. Credit substantial reused work.",
+    "Individual entrants only; age18 minimum and local majority requirements apply.",
+    "One entry per prompt; first entry takes precedence; at most one prize per entrant.",
+    "Archive sponsor categories: Snowflake, Solana and Google AI.",
+    "English required for prizes; other languages may qualify for a badge.",
+    "DEV-post reactions break ties.",
+    "Residency, sponsor relationships, employer policy and promotional-use obligations need personal review at the official-rules link. This summary is not a complete eligibility decision.",
+    "Provider prose excluded pending rights review; titles and template headings are interoperability identifiers. Prior functional acceptance is not redistribution permission."
   ]
 }

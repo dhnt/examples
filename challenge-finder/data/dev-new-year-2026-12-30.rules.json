@@ -7,7 +7,7 @@
   "contest_rules_url": "https://dev.to/page/new-year-2026-12-30-contest-rules",
   "official_rules_url": "https://dev.to/page/official-hackathon-rules",
   "date_read": "2026-12-30",
-  "governing_order": "Official Rules (https://dev.to/page/official-hackathon-rules) govern over Contest Rules (https://dev.to/page/new-year-2026-12-30-contest-rules) and the Challenge Page (https://dev.to/challenges/new-year-2026-12-30).",
+  "governing_order": "Read the linked official rules first; event-specific rules and the challenge page add detail.",
   "dates": {
     "opens_at": "2026-12-30T09:00:00-08:00",
     "closes_at": "2027-01-17T23:59:00-08:00",
@@ -15,7 +15,10 @@
     "timezone_label": "PST",
     "winners_announced": "2027-01-28",
     "recommended_ready_date": "2027-01-14",
-    "reminder_offsets_days": [3, 1]
+    "reminder_offsets_days": [
+      3,
+      1
+    ]
   },
   "eligibility": {
     "solo_only": true,
@@ -26,11 +29,11 @@
     "language_for_prizes": "en",
     "ai_help_allowed": true,
     "max_entries_per_prompt": 1,
-    "duplicate_prompt_policy": "Only the first Entry submitted to a prompt is considered for judging; each Entry is eligible for only one prompt.",
+    "duplicate_prompt_policy": "One entry per prompt; later entries to the same prompt do not replace the first.",
     "max_prizes_per_person": 1,
-    "tiebreaker": "Highest number of positive reactions on the DEV submission post.",
+    "tiebreaker": "DEV-post reaction count breaks ties.",
     "start_during_entry_period_only": true,
-    "prior_work_rule": "Development of the Entry must start during, and not prior to, the Entry Period (Official Rules a.iv). Any non-generic, non-trivial prior work or open-source dependencies must have significant new changes and be credited explicitly.",
+    "prior_work_rule": "Begin entry development within the entry window. Credit substantial reused work and identify the new changes; consult the official rules for exceptions and scope.",
     "excluded_jurisdictions": [
       "Afghanistan",
       "Belarus",
@@ -57,8 +60,13 @@
     {
       "id": "build-your-2026-archive",
       "title": "Build Your 2026 Archive",
-      "required_tags": ["newyearchallenge"],
-      "template_prefill_tags": ["devchallenge", "newyearchallenge"],
+      "required_tags": [
+        "newyearchallenge"
+      ],
+      "template_prefill_tags": [
+        "devchallenge",
+        "newyearchallenge"
+      ],
       "required_attribution_line": "*This is a submission for the [DEV New Year Challenge: Build Your 2026 Archive](https://dev.to/challenges/new-year-2026-12-30)*",
       "required_headings": [
         "## What I Built",
@@ -71,7 +79,11 @@
       ],
       "requires_public_repo": true,
       "requires_demo": true,
-      "accepted_demo_kinds": ["deployed_url", "video_url", "screenshots"],
+      "accepted_demo_kinds": [
+        "deployed_url",
+        "video_url",
+        "screenshots"
+      ],
       "prize_categories": [
         "Best Use of Snowflake",
         "Best Use of Solana",
@@ -83,13 +95,18 @@
         "Writing Quality",
         "Use of Prize Category Technology (optional)"
       ],
-      "winners": "4 overall winners ($100 USD + DEV++ + badge each) and 3 prize category winners ($100 USD + DEV++ + badge each); completion badge for all valid entries."
+      "winners": "Archive: 4 general awards and 3 sponsor-category awards; USD 100, DEV++ and badge per award."
     },
     {
       "id": "write-about-your-goals-for-2027",
       "title": "Write About Your Goals for 2027",
-      "required_tags": ["newyearchallenge"],
-      "template_prefill_tags": ["devchallenge", "newyearchallenge"],
+      "required_tags": [
+        "newyearchallenge"
+      ],
+      "template_prefill_tags": [
+        "devchallenge",
+        "newyearchallenge"
+      ],
       "required_attribution_line": "*This is a submission for the [DEV New Year Challenge: Write About Your Goals for 2027](https://dev.to/challenges/new-year-2026-12-30)*",
       "required_headings": [],
       "optional_headings": [],
@@ -102,141 +119,147 @@
         "Authenticity",
         "Inspiration"
       ],
-      "winners": "3 winners ($100 USD + DEV++ + badge each); completion badge for all valid entries."
+      "winners": "Goals: 3 awards; USD 100, DEV++ and badge per award."
     }
   ],
   "script_checks": [
     {
       "id": "deadline_not_passed",
       "applies_to": "all",
-      "check": "Current timestamp is strictly before 2027-01-17T23:59:00-08:00 and not before 2026-12-30T09:00:00-08:00.",
-      "rule": "All entries must be submitted during the Entry Period (Dec 30, 2026 9:00 AM PST to Jan 17, 2027 11:59 PM PST).",
+      "check": "Compare the clock with the recorded opening and closing instants.",
+      "rule": "Entry window: see dates and linked rules.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "required_tag",
       "applies_to": "all",
-      "check": "Post frontmatter tags contain 'newyearchallenge' (and at most 4 DEV tags).",
-      "rule": "Published submission post on DEV must include the unique challenge tag (#newyearchallenge).",
+      "check": "Check for the challenge tag and the DEV tag-count limit.",
+      "rule": "Tag identifier: newyearchallenge.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "template_attribution",
       "applies_to": "all",
-      "check": "Post body includes the selected prompt's submission attribution line linking to https://dev.to/challenges/new-year-2026-12-30.",
-      "rule": "Entry must use the prompt's submission template provided on the Contest Page.",
+      "check": "Check the selected template attribution and its challenge URL.",
+      "rule": "Use the matching prompt template; the literal attribution is an interoperability field.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "template_sections_filled",
       "applies_to": "build-your-2026-archive",
-      "check": "Post contains non-empty prose under '## What I Built', '## Demo', '## Code', and '## How I Built It' (not just HTML comments).",
-      "rule": "Build Your 2026 Archive submissions must use the prompt's submission template sections.",
+      "check": "Require actual draft content below each mandatory template heading.",
+      "rule": "Archive template sections are recorded under prompts.",
       "source": "https://dev.to/challenges/new-year-2026-12-30"
     },
     {
       "id": "single_prompt_and_limit",
       "applies_to": "all",
-      "check": "Entry selects exactly one prompt ID and the challenge record lists no prior submitted entry for that prompt.",
-      "rule": "One (1) Entry per prompt; each Entry is eligible for only one of the two prompts (if two are sent, only the first counts).",
+      "check": "Require one prompt selection and no earlier submission for it.",
+      "rule": "Maximum one entry per prompt; first submission takes precedence.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "prize_category_gate",
       "applies_to": "all",
-      "check": "Prize categories (Snowflake, Solana, Google AI) appear only on 'build-your-2026-archive' entries and any claimed category is described in '## How I Built It'.",
-      "rule": "Prize categories are open only to Build Your 2026 Archive Entries; Goals for 2027 Entries are not eligible for prize categories.",
+      "check": "Allow sponsor categories only for the archive prompt; require a description of the technology used.",
+      "rule": "Sponsor categories belong to the archive prompt.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "public_code_repository",
       "applies_to": "build-your-2026-archive",
-      "check": "'## Code' links to an unauthenticated public HTTPS code repository (HTTP 200) containing a LICENSE file.",
-      "rule": "Build Your 2026 Archive Entries must include a link to a public code repository.",
+      "check": "Check a public HTTPS code link and the project licence file.",
+      "rule": "Archive entries need a public repository link; the licence-file check is a local preparation check.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "started_within_entry_period",
       "applies_to": "build-your-2026-archive",
-      "check": "Earliest commit in the entry repository has an author/committer timestamp >= 2026-12-30T09:00:00-08:00.",
-      "rule": "Development of the Entry must be started during, and not prior to, the Entry Period.",
+      "check": "Compare repository timestamps with the opening instant; ask the entrant about prior development.",
+      "rule": "Dates alone cannot establish when development actually began.",
       "source": "https://dev.to/page/official-hackathon-rules"
     },
     {
       "id": "readme_fresh_clone_run",
       "applies_to": "build-your-2026-archive",
-      "check": "Repository README exists and its documented build/test verification passes from a fresh checkout.",
-      "rule": "Judged on Technical Execution; claims in the post must match a reproducible project.",
+      "check": "Run the documented checks on a fresh checkout.",
+      "rule": "Reproducibility is a local preparation check, not a quoted contest clause.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "demo_present_and_reachable",
       "applies_to": "build-your-2026-archive",
-      "check": "'## Demo' includes a live deployed HTTPS link (HTTP 200), a public demo video link, or valid non-empty screenshot images.",
-      "rule": "Entry must include a link to the deployed project, a demo video, or screenshots showing the project in action.",
+      "check": "Look for a usable deployed link, video link or screenshot in the demo section.",
+      "rule": "Archive entries need one supported demonstration format.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "all_links_open",
       "applies_to": "all",
-      "check": "Every HTTP/HTTPS link in the post resolves without 4xx/5xx errors and none point to localhost or 127.0.0.1.",
-      "rule": "Required repository and demo links must be publicly accessible to judges.",
+      "check": "Check required external links for errors and local-only addresses.",
+      "rule": "Reachability is a local preparation check.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "english_for_prizes",
       "applies_to": "all",
-      "check": "Submission prose is written in English (non-English warns: completion badge only, ineligible for prizes).",
-      "rule": "Non-English submissions are eligible for a completion badge but not eligible for prizes.",
+      "check": "Ask the entrant to confirm the draft language.",
+      "rule": "English is required for prizes; a badge may still be available for another language.",
       "source": "https://dev.to/challenges/new-year-2026-12-30"
     },
     {
       "id": "prior_work_and_ai_disclosure",
       "applies_to": "all",
-      "check": "Post explicitly credits any non-trivial pre-existing tools or open-source code used and includes an AI-use disclosure when AI tools assisted.",
-      "rule": "Any non-generic, non-trivial usage of prior work, including open source code, must be credited; AI use is allowed if all other rules are followed.",
+      "check": "Record reused components and AI assistance in the draft.",
+      "rule": "Credit substantial prior work; AI assistance does not waive other requirements.",
       "source": "https://dev.to/challenges/new-year-2026-12-30"
     },
     {
       "id": "no_secrets_or_private_data",
       "applies_to": "all",
-      "check": "Repository files, git history, post draft, and demo text contain no secrets, tokens, home paths, machine names, or private personal data.",
-      "rule": "Entry Materials must not violate privacy or third-party rights or leak credentials before publication.",
+      "check": "Review project and draft content for secrets and private data.",
+      "rule": "Rights and privacy obligations require human review; automated scans are incomplete.",
       "source": "https://dev.to/page/official-hackathon-rules"
     },
     {
       "id": "validation_version_bound",
       "applies_to": "all",
-      "check": "Validation output records the exact git commit hash and post draft SHA-256; any edit afterward invalidates the PASS.",
-      "rule": "Final submission check must match the exact version the entrant publishes.",
+      "check": "Record the tested commit and draft digest; edits require another check.",
+      "rule": "Version binding is this tool's local check, not an official-rule quotation.",
       "source": "https://dev.to/page/official-hackathon-rules"
     }
   ],
   "person_confirmations": [
     {
       "id": "age_and_solo_individual",
-      "question": "Are you 18 years of age or older (and the age of majority where you live), and did you create this entry alone with no team?",
+      "question": "Confirm local age-of-majority requirements, age18 minimum and individual participation.",
       "source": "https://dev.to/page/new-year-2026-12-30-contest-rules"
     },
     {
       "id": "residence_and_sponsor_independence",
-      "question": "Do you reside outside the 19 excluded jurisdictions and U.S. export-restricted lists, and are you outside Sponsor (MLH) employment/household?",
+      "question": "Confirm residence and export-list eligibility, and no disqualifying sponsor employment or household relationship.",
       "source": "https://dev.to/page/official-hackathon-rules"
     },
     {
       "id": "employer_policy_compliance",
-      "question": "Does entering and publishing this work comply with your employer's policies?",
+      "question": "Confirm that employer policies permit entry and publication.",
       "source": "https://dev.to/page/official-hackathon-rules"
     },
     {
       "id": "originality_and_licence_consent",
-      "question": "Was development started on or after Dec 30, 2026 9:00 AM PST, is the work original/authorized, and do you accept the perpetual promotional licence, publicity terms, and 7-business-day winner tax/affidavit window?",
+      "question": "Confirm development timing and rights to reused work; read the sponsor licence/publicity and winner-paperwork obligations at the official rules link.",
       "source": "https://dev.to/page/official-hackathon-rules"
     },
     {
       "id": "person_publishes_on_dev",
-      "question": "Will you sign in to your own active DEV account in good standing, review the final post, and publish it yourself?",
+      "question": "Confirm your DEV account eligibility and personally review and publish the post.",
       "source": "https://dev.to/page/official-hackathon-rules"
     }
-  ]
+  ],
+  "provenance": {
+    "kind": "independent factual rule record, not official rules text",
+    "sources": "URLs accompany each check; date_read is historical, not refreshed here",
+    "rights_status": "Provider prose excluded pending review. Necessary event names, template identifiers and literal attribution fields retained for interoperability; no licence or legal completeness asserted.",
+    "local_checks": "Fresh-clone, licence-file, link, privacy and digest checks include local preparation policy, not invented official clauses."
+  }
 }

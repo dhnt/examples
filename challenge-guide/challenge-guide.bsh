@@ -8,26 +8,20 @@ description: Guide an individual or a team through entering an online AI or codi
 metadata:
   requires: "has=bashy"
 ---
-# challenge-guide — nine stages from challenge rules to a validated entry
+# challenge-guide — agent-led challenge preparation
 
-```sh
-bashy challenge-guide init --rules challenges/dev-new-year-2026/rules.json
-bashy challenge-guide status
-bashy challenge-guide next
-```
+**Draft / unaccepted.** Read `WALKTHROUGH.md`: a short agent runbook drawn from the completed Yearbook work, not proof of guide acceptance. The person says “Help me enter a challenge”; the agent does technical work and asks one complete plain question at a time.
 
-- **Nine fixed stages (`stages.md`):**
-  1. `rules` — read `rules.json` (`challenge-rules-1`), check 30-day freshness and deadline, auto-select `alone` when teams are barred; person confirms eligibility (`rules confirm`).
-  2. `idea` — `alone`: up to 3 scored pitches, person picks one (`idea propose`, `idea choose --idea ID`); `team`: start `brainstorm` (`team-setup --start-brainstorm`), teammates write privately, reveal, and vote by link in `brainstorm`, then record the closed result (`idea choose --session ID`).
-  3. `plan` — own ready date before the official close, fallback cuts, team roles, and `remind.bsh` / `.ics` calendar reminders (`plan set`).
-  4. `build` — verify `LICENSE`, `README.md`, first commit inside `starts..ends`, fresh-clone check, prior-work credits, and secret/privacy scan (`build check`).
-  5. `demo` — person approves rough draft first (`--rough-approved`), uses `film`, `video`, `demo-queue`, or `founder-bootcamp` `deck`/`demo` (`demo set`).
-  6. `write` — scaffold `entry/post.md` from `rules.json` without HTML comment leftovers (`write init`); person edits prose in own voice (`write done`).
-  7. `validate` — run `validate.bsh` plus guide privacy, required `##` heading, contract-coverage, and clean-worktree checks (`validate`); the person then reads the `you must check` items and types `yes` on a TTY (`confirm-person`).
-  8. `submit` — **never offered before validation passes and person checks are confirmed**; stops before Submit so only the person signs in, fills in the form, accepts terms, and publishes, then records the link (`record-submitted`).
-  9. `look back` — record lessons, guide repairs, and a `kb` note while keeping the winners-day reminder (`look-back`).
-- **Person-only decisions (the agent must NEVER run `confirm-person` or publish):** `rules confirm`, `idea choose`, `--rough-approved` on `demo set`, and `confirm-person` belong to the person. Never run `confirm-person` as an agent; ask the person to run it in their own terminal and type `yes`.
-- **Existing examples started, never copied:** `challenge-guide tools`, `team-setup`, `team-backup`, and `launch TOOL [ARGS...]` run `challenge-finder`, `brainstorm`, `whiteboard`, `film`, `video`, `demo-queue`, `founder-bootcamp`, `remind`, and `validate` in place.
+Use existing Bashy/Bash#, Git, the Go toolchain in `go.mod`, and sibling `validate.bsh`. Explain setup changes first. Discover existing viewer/browser tools; show the actual page, exercise its actions, take changes and show it again. Team/media/reminder features remain optional.
+
+Use `--json` with each operational command and explicit private `--state`. Start `init --rules FILE`, then read `status` and `next` after every step. Check exit status and stderr; errors may be plain text despite `--json`. On failure explain the blocker, follow its reported command or consult `--help`/`status`; never skip a gate. Follow nine stages: rules/deadline, one agreed idea, plan, build/test, demo/page review, write, validate, submit, look back.
+
+Record `rules confirm`, `idea choose` and `demo set --rough-approved` only from exact person answers to complete questions. Never fabricate approval. **Never run `confirm-person` as an agent:** its final person-only terminal gate remains implemented; a chat-only replacement does not exist. Stop there until the person acts. No scripted rehearsal substitutes for fresh-agent acceptance.
+
+Check the exact publication set for private content, image contents/metadata and truthful claims; label fictional samples, remove invented scaffold links, never claim unpublished downloads exist. Code publication needs explicit person approval and public readback. A separately authorized existing browser tool may prepare the live post after the gate; the guide itself does not fill forms. The person signs in, accepts terms and clicks Publish. Do not post comments automatically. Prepare on copies, never replace live review state.
+
+**Scan limits:** neither text scanner inspects picture pixels or embedded metadata. NUL files are skipped; the Go guide also skips ordinary files over 2 MiB, unreadable size metadata and `.git`, `node_modules`, `vendor`, `build`, `.cache`. Git history is not privacy-scanned. Passing checks are not full privacy clearance or publication authorization.
+
 ~~~
 
 set -euo pipefail

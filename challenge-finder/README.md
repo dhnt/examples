@@ -32,7 +32,7 @@ Nothing personal is ever sent: `refresh` reads public pages without signing in, 
 
 ## What each row shows
 
-Every challenge includes nine facts from its own page:
+Each row has nine fields. Bundled rows use independent factual notes; live refresh uses source-link fallbacks for descriptive fields:
 
 - **name** — the challenge title
 - **site** — the host site (`dev.to` or `devfolio.co`)
@@ -46,13 +46,17 @@ Every challenge includes nine facts from its own page:
 
 If a page mentions an entry fee or asks for government/tax IDs upfront at submission time, a **warning** line is shown.
 
-## Sources and terms checked
+## Sources, provenance and reuse limits
 
-Only sites whose Terms of Service and `robots.txt` permit unauthenticated reading of public challenge pages are included (checked `2026-12-30`):
+The bundled records contain independently written factual notes from previously recorded challenge information, plus source links and machine-readable dates/constraints. Their original `date_read` values remain historical; this rewrite does not claim a fresh fact check. Event names, required tags/headings and literal template-attribution fields are retained only where needed to identify a challenge or interoperate with its submission format.
 
-- **`dev.to`** (first source) — read `https://dev.to/terms` (grants personal, non-commercial viewing with no scraping prohibition) and `https://dev.to/robots.txt` (`Content-Signal: search=yes, ai-input=yes`; `/challenges` and `/page/*` allowed).
-- **`devfolio.co`** (second source) — read `https://devfolio.co/terms-of-use` (Effective Date 29 December 2020; permits exploring hackathons; Prohibited Use forbids only unlawful content, impersonation, and DDoS/security disruption, with no automated-reading ban) and `https://devfolio.co/robots.txt` (`User-agent: *` with empty `Disallow:`, noting search engines, link previews, and personal AI assistants are allowed).
-- **Excluded after reading terms:** `devpost.com` (`https://info.devpost.com/legal/terms-of-service` forbids automated scripts, robots, or scraping) and `lablab.ai` / `starfieldlabs.ai` (`https://starfieldlabs.ai/terms` forbids automated means outside an authenticated MCP consent session).
+DEV terms: https://dev.to/terms (section2). Devfolio terms: https://devfolio.co/terms-of-use. A personal reading allowance is not a redistribution licence. A robots directive also does not grant copyright permission. Provider page prose, fetched HTML and claims of reuse clearance are **excluded pending rights review**. Prior functional acceptance of the parser does not settle those rights. The bundled factual notes are not a complete legal or eligibility decision; follow each source link for authoritative conditions.
+
+Explicit personal `refresh` remains available. It retains source identifiers, deadlines and known/unknown status, but replaces extracted project, award, eligibility and AI-policy paragraphs with fixed source-link fallback text before saving the cache. Fee/ID warnings remain generic warnings. This loses descriptive detail deliberately rather than guessing an independent interpretation. Reading a page does not authorize redistributing any old cache or transcript containing its prose. Existing user caches are not silently rewritten; review or replace them before sharing. Review current access terms separately before using a provider.
+
+The adapters are DEV and Devfolio; Devpost and lablab.ai/starfieldlabs.ai are not implemented sources here. See `data/challenges.meta.json` for provenance boundaries. No provider content was downloaded for this rewrite.
+
+Every HTML file under `testdata/` is a newly authored synthetic parser fixture, not a captured provider page. Some route names, DOM selectors and embedded-JSON keys imitate adapter interfaces; all event prose is invented. The Devfolio fixtures and older source-like regression sentences were rewritten too. Synthetic fixtures are not evidence of a current provider contract or permission.
 
 ## Challenge rules record for validation
 
@@ -71,4 +75,4 @@ See [CONTRACT.md](CONTRACT.md) for the exact rules on caching, checksums, freshn
 GOWORK=off go test ./...
 ```
 
-All tests use stored pages and stand-in loopback fixtures (`127.0.0.1`), with no external network calls.
+All tests use synthetic pages and stand-in loopback fixtures (`127.0.0.1`), with no external network calls.

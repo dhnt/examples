@@ -3,10 +3,35 @@
 Behavioural contract for `challenge-guide` (`challenge-guide.bsh` and its
 standalone Go implementation) and its sibling skill-scripts `remind.bsh`
 and `validate.bsh`, sharing `rules.json` (schema `challenge-rules-1`) and
-`state.json` (schema `challenge-guide-state-1`). Every assertion below is
-verified offline by `GOWORK=off go test ./...` with stand-in data,
+`state.json` (schema `challenge-guide-state-1`). This is a **draft / unaccepted**
+contract, not an acceptance receipt or full privacy clearance. Its offline
+regression command is `GOWORK=off go test ./...` with stand-in data,
 stand-in scripts, fixed clocks, no real schedule or notify calls, and
 fictitious people.
+
+## Agent and person boundary
+
+The agent-facing runbook requests `--json` results and checks exit status and
+stderr too: errors can remain plain text and need not contain a next command.
+The agent asks one complete plain question at a time. The agent may record exact person answers for rules, idea and
+rough-demo choices; it cannot infer or fabricate them. `confirm-person` remains
+person-only on a terminal, without a chat replacement. Fresh-agent acceptance
+stops at that gate; prior scripted rehearsals do not establish it. Existing browser
+tools are separate from this guide and need explicit authorization for live form
+preparation; sign-in, terms and Publish remain with the person. These instructions
+add no browser automation, confirmation API or error-response schema.
+
+## Coverage boundary
+
+Both scanners recognize selected text patterns, not all sensitive content. Neither
+inspects image pixels or embedded image metadata. NUL-containing files are skipped
+as binary. The Go guide additionally skips ordinary files over 2 MiB and files
+whose size metadata cannot be read, and excludes `.git`, `node_modules`, `vendor`,
+`build` and `.cache`. The validator has its own walk and exclusions (rule 19 below).
+Reading Git commit dates and HEAD is not scanning Git history for privacy.
+A passing result or person confirmation does not cover these omissions; review
+all intended public bytes, images/metadata and published history separately.
+These are existing limitations, not newly implemented safeguards.
 
 ## Shared files
 

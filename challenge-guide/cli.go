@@ -28,7 +28,19 @@ var EmbeddedSkill = func() string {
 	return skill + "\n"
 }()
 
-const usageText = `Usage:
+const usageText = `Agent interface: follow WALKTHROUGH.md; ask one complete plain question at a time.
+Use --json and explicit --state on operational steps; read status/next after each.
+Check exit status and stderr: errors may be plain text despite --json.
+On failure follow its reported command or consult --help/status; explain the blocker.
+Record only exact person choices; never run confirm-person for them. Its person
+terminal gate remains required; no chat-only replacement is implemented.
+
+Draft / unaccepted: checks are not full privacy clearance or publication authorization.
+See README.md and WALKTHROUGH.md. Pictures/metadata and Git history are not inspected;
+NUL files are skipped; the Go guide also skips ordinary files over 2 MiB and excluded
+folders (.git, node_modules, vendor, build, .cache). Person decisions remain separate.
+
+Usage:
   challenge-guide --skill | --help
   challenge-guide init --rules RULES.json [--state STATE.json] [--id CHALLENGE_ID] [--mode alone|team] [--participants A,B,...] [--restart] [--now RFC3339] [--json]
   challenge-guide status [--state STATE.json] [--id CHALLENGE_ID] [--rules RULES.json] [--now RFC3339] [--json]

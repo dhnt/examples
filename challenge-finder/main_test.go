@@ -43,7 +43,7 @@ func writePinnedFixture(t *testing.T, dir string, rawJSON []byte, badSHA bool) (
 		ChallengeCount: 1,
 		SHA256:         sha,
 		ReadAt:         "2026-12-30",
-		Credit:         "Stand-in challenge list; dev.to and devfolio.co terms verified.",
+		Credit:         "Synthetic list; no provider rights clearance asserted.",
 	}
 	mraw, err := json.Marshal(meta)
 	if err != nil {
@@ -179,7 +179,7 @@ func TestTenRowDefaultOrderingFreshnessAndFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	txt := textOut.String()
-	if !strings.Contains(txt, "Stand-in challenge list") {
+	if !strings.Contains(txt, "Synthetic list; no provider rights clearance asserted.") {
 		t.Errorf("missing credit line in text output:\n%s", txt)
 	}
 	if !strings.Contains(txt, "\n10. ") || strings.Contains(txt, "\n11. ") {
@@ -347,23 +347,23 @@ func TestRefreshFromStoredPagesNoExternalNetwork(t *testing.T) {
 		byName[ch.Name] = ch
 	}
 
-	ny := byName["DEV New Year Challenge"]
-	if ny.Site != "dev.to" || ny.End != "January 17, 2027 at 11:59 PM PST" || !strings.Contains(ny.Prize, "$1,000 prize pool") || !strings.Contains(ny.WhoMayEnter, "18 years") || !strings.Contains(ny.AIHelp, "Use of AI is allowed") || ny.Read != "read" {
+	ny := byName["Synthetic Lantern Challenge"]
+	if ny.Site != "dev.to" || ny.End != "February 12, 2031 at 3:30 PM PST" || ny.Prize != "Award details: see source page." || ny.WhoMayEnter != "Eligibility details: see source page." || ny.AIHelp != "AI-use policy: see source page." || ny.Read != "read" {
 		t.Errorf("unexpected DEV New Year record: %+v", ny)
 	}
 
-	mlh := byName["Monthly MLH × DEV Writing Challenge"]
-	if mlh.AIHelp != "not found" || mlh.End != "Each calendar month (Eastern Time)" || mlh.Prize != "$100 per selected project" {
+	mlh := byName["Synthetic Notebook Cycle"]
+	if mlh.AIHelp != "not found" || mlh.End != "Each calendar month (Eastern Time)" || mlh.Prize != "Award details: see source page." {
 		t.Errorf("unexpected Monthly MLH record: %+v", mlh)
 	}
 
-	bf := byName["Open BuildFest 2027"]
-	if bf.Site != "devfolio.co" || !strings.Contains(bf.End, "2027-01-15 23:59 IST (Asia/Calcutta); registration closes 2027-01-03 23:59 IST") || !strings.Contains(bf.AIHelp, "AI-assisted development tools are permitted") || !strings.Contains(bf.WhoMayEnter, "Teams of 2 to 4") {
+	bf := byName["Synthetic Paper Islands"]
+	if bf.Site != "devfolio.co" || !strings.Contains(bf.End, "2027-01-15 23:59 IST (Asia/Calcutta); registration closes 2027-01-03 23:59 IST") || bf.AIHelp != "AI-use policy: see source page." || bf.WhoMayEnter != "Eligibility details: see source page." {
 		t.Errorf("unexpected Open BuildFest record: %+v", bf)
 	}
 
-	sky := byName["Sky Sprint 27"]
-	if sky.Prize != "100,000 INR" || sky.AIHelp != "not found" || !strings.Contains(sky.Warning, "registration fee") {
+	sky := byName["Synthetic Marble Map"]
+	if sky.Prize != "Award details: see source page." || sky.AIHelp != "not found" || !strings.Contains(sky.Warning, "entry fee") {
 		t.Errorf("unexpected Sky Sprint record: %+v", sky)
 	}
 }
@@ -514,15 +514,15 @@ func TestExtractEligibilityKeepsEveryLine(t *testing.T) {
 		TeamMax: 4,
 		Desc: "How It Works\nSubmit your working prototype.\n\n" +
 			"Eligibility & Team Size\n" +
-			"Open to all undergraduate and postgraduate college students.\n\n" +
-			"Team Size: 2 to 4 members (cross-college and cross-year teams allowed).(atleast 1 Female )\n\n" +
+			"Open to fictional academy students.\n\n" +
+			"Team Size: 2 to 4 members; one must be a fictional cartography student.\n\n" +
 			"What You Get\nCertificates and prizes",
 	}
 	got := extractDevfolioEligibility(hkSection)
 	for _, want := range []string{
 		"Teams of 2 to 4",
-		"Open to all undergraduate and postgraduate college students.",
-		"(atleast 1 Female )",
+		"Open to fictional academy students.",
+		"fictional cartography student",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("extractDevfolioEligibility missing %q in %q", want, got)
@@ -538,23 +538,23 @@ func TestExtractEligibilityKeepsEveryLine(t *testing.T) {
 		TeamMin: 1,
 		TeamMax: 3,
 		Desc: "Build an open civic tool.\n" +
-			"Open to university students worldwide.\n" +
-			"Participants must be 18 years of age or older.",
+			"Open to imaginary university students.\n" +
+			"Participants must be 21 years of age for this invented exercise.",
 	}
 	gotStandalone := extractDevfolioEligibility(hkStandalone)
-	if !strings.Contains(gotStandalone, "Open to university students worldwide.") ||
-		!strings.Contains(gotStandalone, "Participants must be 18 years of age or older.") {
+	if !strings.Contains(gotStandalone, "Open to imaginary university students.") ||
+		!strings.Contains(gotStandalone, "Participants must be 21 years of age for this invented exercise.") {
 		t.Errorf("extractDevfolioEligibility dropped second standalone line: %q", gotStandalone)
 	}
 
 	// dev.to How To Participate with two separate eligibility paragraphs.
 	devHTML := `<section><h2>How To Participate</h2><div>` +
 		`<p>Publish a post using the submission template.</p>` +
-		`<p>Participants must be 18 years of age or older.</p>` +
-		`<p>Team submissions are not allowed; solo entries only.</p>` +
+		`<p>Participants must be 21 years of age for this invented exercise.</p>` +
+		`<p>Team submissions require a fictional club name.</p>` +
 		`</div></section>`
 	gotDev := extractDevEligibility(devHTML, "")
-	if !strings.Contains(gotDev, "18 years of age") || !strings.Contains(gotDev, "Team submissions are not allowed") {
+	if !strings.Contains(gotDev, "21 years of age") || !strings.Contains(gotDev, "Team submissions require") {
 		t.Errorf("extractDevEligibility dropped second eligibility paragraph: %q", gotDev)
 	}
 }
@@ -567,19 +567,19 @@ func TestExtractWhatToBuildIncludesDeliverable(t *testing.T) {
 			"- Put your coding and problem-solving skills into action.\n\n" +
 			"### Idea Submission\n" +
 			"ROUND 1: STARTUP IDEA PITCH\n" +
-			"Choose ONE problem statement from the following five tracks:\n" +
-			"- HealthTech & Accessibility\n" +
-			"- ClimateTech & Smart Cities\n\n" +
+			"Choose one imaginary island mapping problem:\n" +
+			"- Paper boats\n" +
+			"- Marble gardens\n\n" +
 			"SUBMISSION RULES:\n" +
-			"• Select ONE problem statement.\n" +
-			"• Submit ONE pitch deck per team.\n" +
-			"• Explain your problem, solution and expected impact.\n" +
+			"• Select one fictional mapping problem.\n" +
+			"• Submit one invented route diagram.\n" +
+			"• Describe where the pretend boat lands.\n" +
 			"Format: PPTX or PDF",
 	}
 	got := extractDevfolioBuild(hkPitch)
 	for _, want := range []string{
-		"Choose ONE problem statement from the following five tracks",
-		"Submit ONE pitch deck per team.",
+		"Choose one imaginary island mapping problem",
+		"Submit one invented route diagram.",
 		"Format: PPTX or PDF",
 	} {
 		if !strings.Contains(got, want) {
@@ -601,24 +601,16 @@ func TestExtractWhatToBuildIncludesDeliverable(t *testing.T) {
 }
 
 func TestTruncateTextCutsAtWordEnd(t *testing.T) {
-	// Exact 161-rune dev.to requirement sentence against maxLen=160 must not cut "action" into "actio…".
-	devReq := "Your submission must include a link to a public code repository and a link to your deployed project, a demo video, or screenshots showing your archive in action."
-	gotDev := firstSentence(devReq, 160)
-	if strings.Contains(gotDev, "actio…") || !strings.HasSuffix(gotDev, "in…") {
-		t.Errorf("expected word-end cut ending with 'in…', got %q", gotDev)
-	}
-	if len([]rune(gotDev)) > 160 {
-		t.Errorf("result %d runes exceeded maxLen 160", len([]rune(gotDev)))
-	}
-
-	// Exact 266-rune Devfolio build sentence against maxLen=260 must not cut "challenge." into "cha…".
-	uecBuild := "Form a team of 2–4 members under the Open Innovation theme. Submit your Presentation Deck (PPT/PDF), a working MVP/prototype (GitHub repo or live link), and a YouTube demo video showcasing your solution to a real sociological, infrastructural, or economic challenge."
-	gotUEC := truncateText(uecBuild, 260)
-	if strings.Contains(gotUEC, "cha…") || !strings.HasSuffix(gotUEC, "economic…") {
-		t.Errorf("expected word-end cut ending with 'economic…', got %q", gotUEC)
-	}
-	if len([]rune(gotUEC)) > 260 {
-		t.Errorf("result %d runes exceeded maxLen 260", len([]rune(gotUEC)))
+	// Synthetic long sentences exercise the original boundary cases without source prose.
+	for _, limit := range []int{160, 260} {
+		text := strings.Repeat("elm ", (limit-4)/4) + "constellation."
+		got := truncateText(text, limit)
+		if strings.Contains(got, "const") || !strings.HasSuffix(got, "elm…") || len([]rune(got)) > limit {
+			t.Errorf("word boundary limit%d: %q", limit, got)
+		}
+		if firstSentence(text, limit) != got {
+			t.Fatal("sentence truncation differs")
+		}
 	}
 
 	// Dangling comma trimmed before ellipsis; unbroken single token still respects maxLen.
@@ -630,3 +622,79 @@ func TestTruncateTextCutsAtWordEnd(t *testing.T) {
 	}
 }
 
+func TestCacheFactsOnlyDoesNotInventSubstantiveConditions(t *testing.T) {
+	const prose = "PROVIDER_PARAGRAPH_SENTINEL: an invented paragraph that must not be redistributed."
+	c := Challenge{Name: "Synthetic title", Link: "https://example.org/event", End: "February 12, 2031 at 3:30 PM PST", EndAt: "2031-02-12T15:30:00-08:00", WhatToBuild: prose, Prize: prose, WhoMayEnter: prose, AIHelp: prose, Warning: "registration fee"}
+	got := cacheFactsOnly(c)
+	b, _ := json.Marshal(got)
+	if bytes.Contains(b, []byte("PROVIDER_PARAGRAPH_SENTINEL")) {
+		t.Fatal("provider paragraph retained")
+	}
+	if got.Name != c.Name || got.Link != c.Link || got.EndAt != c.EndAt || got.End != c.End {
+		t.Fatal("source/date facts changed")
+	}
+	if got.WhoMayEnter != "Eligibility details: see source page." || got.AIHelp != "AI-use policy: see source page." {
+		t.Fatal("invented eligibility precision")
+	}
+	if !strings.Contains(got.Warning, "entry fee") {
+		t.Fatal("risk warning lost")
+	}
+	if strings.Contains(got.Warning, "identification") {
+		t.Fatal("invented ID warning from fee-only input")
+	}
+	idOnly := cacheFactsOnly(Challenge{Warning: "page asks for sensitive tax or government ID in the entry itself"})
+	if !strings.Contains(idOnly.Warning, "sensitive identification") || strings.Contains(idOnly.Warning, "fee") {
+		t.Fatal("ID warning meaning changed")
+	}
+	unknown := cacheFactsOnly(Challenge{WhatToBuild: "not found", Prize: "", WhoMayEnter: "not found", AIHelp: "not found"})
+	if unknown.WhatToBuild != "not found" || unknown.Prize != "not found" || unknown.WhoMayEnter != "not found" || unknown.AIHelp != "not found" || unknown.Warning != "" {
+		t.Fatal("unknown fields invented")
+	}
+}
+
+func TestSyntheticFixtureParsingAndSavedCacheExcludeParagraphs(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/devto_new_year.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sentinel = "PROVIDER_PARAGRAPH_SENTINEL"
+	body := strings.Replace(string(fixture), "Build a toy dial that shows imaginary weather.", "Build a toy dial "+sentinel+".", 1)
+	parsed := parseDevToChallenge("https://dev.to/challenges/synthetic", body, "", "2026-12-30")
+	if !strings.Contains(parsed.WhatToBuild, sentinel) {
+		t.Fatal("fixture did not exercise extraction")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/challenges" {
+			fmt.Fprint(w, `<h2>Active Challenges</h2><a class="challenge-index-card" href="/challenges/synthetic">Synthetic</a><h2>Past Challenges</h2>`)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	cfg, err := defaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.stateDir = t.TempDir()
+	cfg.today = "2026-12-30"
+	cfg.devtoURL = srv.URL + "/challenges"
+	cfg.devfolioURL = "off"
+	if _, _, err := cfg.refreshCache("dev.to"); err != nil {
+		t.Fatal(err)
+	}
+	cache, _ := cfg.cacheFiles()
+	saved, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(saved, []byte(sentinel)) || bytes.Contains(saved, []byte("imaginary garden exercise")) {
+		t.Fatal("extracted provider prose saved")
+	}
+	var rows []Challenge
+	if err := json.Unmarshal(saved, &rows); err != nil || len(rows) != 1 {
+		t.Fatal(err, string(saved))
+	}
+	if rows[0].WhatToBuild != "Project brief: see source page." || rows[0].EndAt != "2031-02-12T15:30:00-08:00" {
+		t.Fatal("fallback/date not preserved", rows)
+	}
+}
