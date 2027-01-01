@@ -889,37 +889,30 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 	b.WriteString("---\n\n")
 	b.WriteString(fmt.Sprintf("*This is a submission for the [%s: %s](%s)*\n\n", rules.Name, prompt.Title, rules.URL))
 
-	summary := "Describe what you built and the problem it solves in your own words."
-	if idea != nil && idea.Summary != "" {
-		summary = idea.Summary
-	}
-	demoLine := "Add your live https:// demo link, public video link, or screenshot (`![Demo screenshot](demo.png)`)."
+	summary := "[DRAFT GAP: Describe only the built page as reviewed and approved; the proposed idea is not evidence of implemented features.]"
+	demoLine := "[DRAFT GAP: Add the actual approved demo artifact or a verified accessible demo address; do not invent either.]"
 	if st.Demo.URL != "" {
-		demoLine = fmt.Sprintf("Live demo / video: [Open the demo](%s)", st.Demo.URL)
+		demoLine = fmt.Sprintf("Recorded demo address: [Open the demo](%s). [DRAFT GAP: Verify the approved content and public availability.]", st.Demo.URL)
 	} else if st.Demo.File != "" {
 		base := filepath.Base(st.Demo.File)
 		ext := strings.ToLower(filepath.Ext(base))
 		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" {
-			demoLine = fmt.Sprintf("![Screenshot showing %s in action](%s)", title, base)
+			demoLine = fmt.Sprintf("![Recorded demo image](%s)", base)
 		} else {
-			demoLine = fmt.Sprintf("Recorded demo file prepared locally (`%s`); upload and paste the public video link before running `challenge-guide validate`.", base)
+			demoLine = fmt.Sprintf("Local demo artifact recorded (`%s`). [DRAFT GAP: Check its contents and the required presentation format; this is not proof of a public video.]", base)
 		}
 	}
-	codeLine := "Public repository: https://github.com/example-org/example-repo"
+	codeLine := "[DRAFT GAP: Add the actual repository address only after it exists and access is checked.]"
 	if st.Build.RepoURL != "" {
-		codeLine = fmt.Sprintf("Public repository: [%s](%s)", st.Build.RepoURL, st.Build.RepoURL)
+		codeLine = fmt.Sprintf("Repository address recorded: [%s](%s). [DRAFT GAP: Verify public access before claiming it is available.]", st.Build.RepoURL, st.Build.RepoURL)
 	}
-	priorLine := "Prior work: none."
+	priorLine := "[DRAFT GAP: Ask for prior-work credits; do not assume none.]"
 	if len(st.Build.PriorWork) > 0 {
 		priorLine = "Prior work: " + strings.Join(st.Build.PriorWork, "; ") + "."
 	}
-	aiText := CleanText(aiNote)
-	if aiText == "" {
-		if rules.AIAllowed == "no" {
-			aiText = "Created without AI code generation tools, in accordance with the challenge rules."
-		} else {
-			aiText = "AI assistance disclosure: AI coding tools assisted with development and testing; all architecture decisions, review, and final prose are the entrant's own."
-		}
+	aiText := "[DRAFT GAP: Ask for an accurate AI-assistance disclosure; rules are not evidence of which tools were used.]"
+	if CleanText(aiNote) != "" {
+		aiText = "[DRAFT GAP: Confirm this supplied AI disclosure before using it: " + CleanText(aiNote) + "]"
 	}
 
 	if len(prompt.RequiredSections) == 0 {
@@ -943,7 +936,7 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 		case strings.Contains(low, "code"):
 			b.WriteString(codeLine + "\n\n")
 		case strings.Contains(low, "how i built"):
-			b.WriteString("Built and verified from a clean fresh-clone checkout during the official entry window.\n\n")
+			b.WriteString("[DRAFT GAP: Describe the actual build and tests; verify dates and fresh-clone evidence before making those claims.]\n\n")
 			if st.PrizeCategory != "" {
 				b.WriteString(fmt.Sprintf("Prize category focus: %s.\n\n", st.PrizeCategory))
 			}
@@ -951,7 +944,7 @@ func ScaffoldPost(rules *RulesDoc, st *StateDoc, titleOverride, aiNote string) (
 			b.WriteString(aiText + "\n\n")
 			wrotePrior = true
 		default:
-			b.WriteString("Fill in this required section in your own words.\n\n")
+			b.WriteString("[DRAFT GAP: Fill this required section with person-supplied words and verified facts.]\n\n")
 		}
 	}
 	if st.PrizeCategory != "" {
@@ -1002,12 +995,41 @@ func CurrentEntryHashes(st *StateDoc) (postHash string, codeCommit string, err e
 	return postHash, codeCommit, nil
 }
 
+func CheckDraftGaps(st *StateDoc) error {
+	body, err := os.ReadFile(entryPrimaryPath(st))
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(body, []byte("[DRAFT GAP:")) {
+		return fmt.Errorf("draft has unresolved [DRAFT GAP: ...] placeholders; replace them with verified facts and person-supplied words before wording approval")
+	}
+	return nil
+}
+
+// CurrentWordingApproval binds recorded testimony to the current primary draft bytes.
+func CurrentWordingApproval(st *StateDoc, draftHash string) error {
+	if err := CheckDraftGaps(st); err != nil {
+		return err
+	}
+	a := st.WordingApproval
+	if !a.FullDraftShown || !a.OwnWordsAsked || !a.Approved || strings.TrimSpace(a.Note) == "" || a.PostSHA256 == "" {
+		return fmt.Errorf("wording approval is missing: show the complete draft, ask for own why/learning words, and record the person's explicit wording answer with write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT")
+	}
+	if draftHash != a.PostSHA256 {
+		return fmt.Errorf("draft changed after wording approval; show the complete changed draft and ask for fresh wording approval with write done before validate")
+	}
+	return nil
+}
+
 // ValidationStaleReasons returns every reason the recorded validation is out of date against disk/git state.
 func ValidationStaleReasons(st *StateDoc) []string {
 	var reasons []string
 	postHash, codeCommit, err := CurrentEntryHashes(st)
 	if err != nil {
 		return []string{err.Error()}
+	}
+	if err := CurrentWordingApproval(st, postHash); err != nil {
+		reasons = append(reasons, err.Error())
 	}
 	if st.Validation.PostSHA256 == "" || postHash != st.Validation.PostSHA256 {
 		reasons = append(reasons, "post.md changed after validation (`out of date`); re-run `challenge-guide validate`")

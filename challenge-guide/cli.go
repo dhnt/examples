@@ -32,6 +32,9 @@ const usageText = `Agent interface: follow WALKTHROUGH.md; ask one complete plai
 Use --json and explicit --state on operational steps; read status/next after each.
 Check exit status and stderr: errors may be plain text despite --json.
 On failure follow its reported command or consult --help/status; explain the blocker.
+Show the complete draft; ask for own why/learning words and exact wording approval.
+write done requires explicit testimony flags and an answer; draft changes need fresh approval.
+Ask for a ready date; never silently choose today.
 Record only exact person choices; never run confirm-person for them. Its person
 terminal gate remains required; no chat-only replacement is implemented.
 
@@ -54,7 +57,7 @@ Usage:
   challenge-guide build check --repo-dir DIR [--repo-url HTTPS_URL] [--prior-work TEXT ...] [--fresh-clone-ok] [--state STATE.json] [--json]
   challenge-guide demo set (--url HTTPS_URL | --file PATH) --rough-approved [--kind KIND] [--rehearsed] [--backup PATH] [--state STATE.json] [--json]
   challenge-guide write init --entry-dir DIR [--title T] [--ai-note TEXT] [--state STATE.json] [--json]
-  challenge-guide write done [--entry-dir DIR] [--state STATE.json] [--json]
+  challenge-guide write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT [--entry-dir DIR] [--state STATE.json] [--json]
   challenge-guide validate [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide confirm-person [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide submit [--state STATE.json] [--now RFC3339] [--json]
@@ -74,6 +77,8 @@ type parsedFlags struct {
 	roles, priorWork                                                      []string
 	jsonOut, skill, help, restart, recommend, freshCloneOK                bool
 	roughApproved, rehearsed, sideFormsDone, startBrain                   bool
+	fullDraftShown, ownWordsAsked, wordingApproved                        bool
+	approvalNote                                                          string
 }
 
 var forbiddenSubmitFlags = map[string]bool{
@@ -87,6 +92,7 @@ func parseArgs(argv []string) (*parsedFlags, error) {
 		"--restart": &f.restart, "--recommend": &f.recommend, "--fresh-clone-ok": &f.freshCloneOK,
 		"--rough-approved": &f.roughApproved, "--rehearsed": &f.rehearsed,
 		"--side-forms-done": &f.sideFormsDone, "--start-brainstorm": &f.startBrain,
+		"--full-draft-shown": &f.fullDraftShown, "--own-words-asked": &f.ownWordsAsked, "--wording-approved": &f.wordingApproved,
 	}
 	strPtrs := map[string]*string{
 		"--rules": &f.rules, "--state": &f.state, "--id": &f.id, "--idea": &f.ideaID,
@@ -94,7 +100,8 @@ func parseArgs(argv []string) (*parsedFlags, error) {
 		"--now": &f.now, "--tz": &f.tz, "--by": &f.by, "--note": &f.note,
 		"--title": &f.title, "--summary": &f.summary, "--public-data": &f.publicData,
 		"--prompt": &f.prompt, "--judging": &f.judging, "--prize-category": &f.prizeCategory,
-		"--ready-on": &f.readyOn, "--fallback": &f.fallback, "--ics": &f.ics,
+		"--approval-note": &f.approvalNote,
+		"--ready-on":      &f.readyOn, "--fallback": &f.fallback, "--ics": &f.ics,
 		"--repo-dir": &f.repoDir, "--repo-url": &f.repoURL, "--entry-dir": &f.entryDir,
 		"--ai-note": &f.aiNote, "--url": &f.url, "--file": &f.file, "--kind": &f.kind,
 		"--backup": &f.backup, "--lesson": &f.lesson, "--repair": &f.repair,
@@ -664,7 +671,7 @@ func nextActionSummary(st *StateDoc, rules *RulesDoc, statePath string) (who str
 		}
 		return "team", fmt.Sprintf("After teammates vote and close `brainstorm` session %q (`brainstorm close %s`), record the winning idea with `challenge-guide idea choose --session %s --state %s`.", st.BrainstormSession, st.BrainstormSession, st.BrainstormSession, statePath), false
 	case "plan":
-		return "person+agent", fmt.Sprintf("Set your target ready date before %s and generate reminders (`.ics` or `remind.bsh`) with `challenge-guide plan set --ready-on YYYY-MM-DD --ics reminders.ics --state %s`.", rules.Ends, statePath), false
+		return "person+agent", fmt.Sprintf("Ask the person for their target ready date before %s; never choose today silently. Then optionally generate reminders (`.ics` or `remind.bsh`) with `challenge-guide plan set --ready-on YYYY-MM-DD --ics reminders.ics --state %s`.", rules.Ends, statePath), false
 	case "build":
 		return "agent+person", fmt.Sprintf("Build in a fresh repository started on/after %s, run the README from a clean clone, and verify with `challenge-guide build check --repo-dir DIR --fresh-clone-ok --state %s`.", valueOrNotFound(rules.Starts), statePath), false
 	case "demo":
@@ -1131,7 +1138,7 @@ func cmdPlanSet(f *parsedFlags, now time.Time, guideDir, examplesDir string, std
 	ready := strings.TrimSpace(f.readyOn)
 	readyDate, err := time.Parse("2006-01-02", ready)
 	if err != nil {
-		return failMsg(stderr, 2, "pass `--ready-on YYYY-MM-DD` (for example `--ready-on 2027-01-14`)")
+		return failMsg(stderr, 2, "ask the person for a ready date, then pass `--ready-on YYYY-MM-DD`; do not silently choose today")
 	}
 	loc := time.Local
 	if f.tz != "" {
@@ -1421,7 +1428,8 @@ func cmdWriteInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if PDFOnly(rules, st.PromptID) {
 		st.EntryDir = dir
 		st.WriteEditedByPerson = false
-		st.Validation.Passed = false
+		st.WordingApproval = WordingApproval{}
+		st.Validation = ValidationState{}
 		st.AddEvent(now, "PDF-only entry folder selected; no post scaffold required")
 		return finishState(f, statePath, st, extra, stdout, stderr, "Prepare entry.pdf in the entry folder, then run write done; no post is required.")
 	}
@@ -1453,7 +1461,8 @@ func cmdWriteInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	}
 	st.EntryDir = dir
 	st.WriteEditedByPerson = false
-	st.Validation.Passed = false
+	st.WordingApproval = WordingApproval{}
+	st.Validation = ValidationState{}
 	st.AddEvent(now, fmt.Sprintf("scaffolded %s from rules.json template", postPath))
 	if err := SaveState(statePath, st, extra); err != nil {
 		return failMsg(stderr, 1, err.Error())
@@ -1461,7 +1470,7 @@ func cmdWriteInit(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if f.jsonOut {
 		return writeJSON(stdout, map[string]any{"post_path": postPath, "state": st})
 	}
-	fmt.Fprintf(stdout, "Wrote draft post: %s\nEdit it in your own voice, then run `challenge-guide write done --state %s`.\n", postPath, statePath)
+	fmt.Fprintf(stdout, "Wrote draft post: %s\nFill all draft gaps, ask for own why/learning words, show the complete text and obtain explicit wording approval before `challenge-guide write done --state %s` (see --help for required testimony flags).\n", postPath, statePath)
 	return 0
 }
 
@@ -1476,6 +1485,13 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if err := requireMinStage(st, "write", fmt.Sprintf("complete stage 5 (`challenge-guide demo set --state %s`) first", statePath)); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	st.WordingApproval = WordingApproval{}
+	st.WriteEditedByPerson = false
+	st.Validation = ValidationState{}
+	if err := SaveState(statePath, st, extra); err != nil {
+		return failMsg(stderr, 1, err.Error())
+	}
+
 	if f.entryDir != "" {
 		if abs, aerr := filepath.Abs(f.entryDir); aerr == nil {
 			st.EntryDir = abs
@@ -1491,16 +1507,35 @@ func cmdWriteDone(f *parsedFlags, now time.Time, stdout, stderr io.Writer) int {
 	if ferr != nil || fi.Size() == 0 {
 		return failMsg(stderr, 2, fmt.Sprintf("missing or empty %q; prepare the required entry file first", postPath))
 	}
+	if err := CheckDraftGaps(st); err != nil {
+		return failMsg(stderr, 2, err.Error())
+	}
+
 	findings, serr := ScanEntryPrivateFindings(st.EntryDir, st.Build.RepoDir)
 	if serr == nil && len(findings) > 0 {
 		limit := minInt(len(findings), 3)
 		return failMsg(stderr, 1, fmt.Sprintf("private data or secret found in entry folder (%s); remove before validation", strings.Join(findings[:limit], "; ")))
 	}
+	if !f.fullDraftShown || !f.ownWordsAsked || !f.wordingApproved || strings.TrimSpace(f.approvalNote) == "" {
+		st.WordingApproval = WordingApproval{}
+		st.WriteEditedByPerson = false
+		st.Validation = ValidationState{}
+		if err := SaveState(statePath, st, extra); err != nil {
+			return failMsg(stderr, 1, err.Error())
+		}
+		return failMsg(stderr, 2, "show the complete draft, ask for the person's own why/learning words, then ask approval of that wording; record only their explicit answer with write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT")
+	}
+	draftHash, err := FileSHA256(postPath)
+	if err != nil {
+		return failMsg(stderr, 1, err.Error())
+	}
+	st.WordingApproval = WordingApproval{PostSHA256: draftHash, FullDraftShown: true, OwnWordsAsked: true, Approved: true, Note: f.approvalNote, RecordedAt: now.UTC().Format(time.RFC3339)}
+	st.Validation = ValidationState{}
 	st.WriteEditedByPerson = true
 	if StageIndex(st.Stage) < StageIndex("validate") {
 		st.Stage = "validate"
 	}
-	st.AddEvent(now, "person reviewed and finalized entry; advanced to stage 7 (validate)")
+	st.AddEvent(now, "recorded supplied person wording approval for exact draft; advanced to stage 7 (validate)")
 	return finishState(f, statePath, st, extra, stdout, stderr,
 		fmt.Sprintf("Stage 7/9 [validate] — entry ready for validation (`challenge-guide validate --state %s`).", statePath))
 }
@@ -1513,12 +1548,25 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 	if err := requireRulesConfirmed(st, statePath); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	st.Validation = ValidationState{}
+	if err := SaveState(statePath, st, extra); err != nil {
+		return failMsg(stderr, 1, err.Error())
+	}
+
 	if st.EntryDir == "" {
 		return failMsg(stderr, 2, "no entry folder recorded; run `challenge-guide write init --entry-dir DIR` and `write done` first")
 	}
 	postHash, codeCommit, herr := CurrentEntryHashes(st)
 	if herr != nil {
 		return failMsg(stderr, 2, herr.Error())
+	}
+
+	if err := CurrentWordingApproval(st, postHash); err != nil {
+		st.Validation = ValidationState{}
+		if saveErr := SaveState(statePath, st, extra); saveErr != nil {
+			return failMsg(stderr, 1, saveErr.Error())
+		}
+		return failMsg(stderr, 2, err.Error())
 	}
 
 	valScript := strings.TrimSpace(os.Getenv("CHALLENGE_GUIDE_VALIDATOR"))

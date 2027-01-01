@@ -82,11 +82,11 @@ func TestPDFOnlyTeamNineStageReplay(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.entry, "post.md")); !os.IsNotExist(err) {
 		t.Fatal("PDF-only entry must not scaffold a post")
 	}
-	run(2, "write", "done")
+	run(2, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.")
 	if err := os.WriteFile(filepath.Join(f.entry, "entry.pdf"), []byte(pdfFixture), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run(0, "write", "done")
+	run(0, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.")
 	run(0, "validate")
 	run(1, "submit") // Person confirmation has not been given.
 	// Any document change invalidates validation, including after person confirmation.

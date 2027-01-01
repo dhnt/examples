@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -183,6 +184,21 @@ sys.exit(rc)
 	return 0, string(out)
 }
 
+// completeSyntheticDraft replaces scaffold gaps with clearly fictional test content.
+// It is fixture preparation, never evidence that a real person supplied words.
+func completeSyntheticDraft(t *testing.T, entryDir string) {
+	t.Helper()
+	path := filepath.Join(entryDir, "post.md")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = regexp.MustCompile(`\[DRAFT GAP:[^\]]*\]`).ReplaceAll(b, []byte("Fictional fixture: a three-plant checklist, local tests, and invented learning notes."))
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setupEntryAtValidate(t *testing.T, tmp string) (statePath string, entryDir string, repoDir string) {
 	t.Helper()
 	t.Setenv("CHALLENGE_GUIDE_DIR", filepath.Join(tmp, "guide-data"))
@@ -216,7 +232,8 @@ func setupEntryAtValidate(t *testing.T, tmp string) (statePath string, entryDir 
 	mustOK("demo", "set", "--state", statePath, "--rough-approved", "--url", "https://demo.example.com/archive-2026")
 	entryDir = filepath.Join(tmp, "entry")
 	mustOK("write", "init", "--state", statePath, "--entry-dir", entryDir)
-	mustOK("write", "done", "--state", statePath)
+	completeSyntheticDraft(t, entryDir)
+	mustOK("write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.", "--state", statePath)
 	return statePath, entryDir, repoDir
 }
 
@@ -258,6 +275,16 @@ func TestReviewPoint1ValidateScansEntryHeadingsAndContractChecks(t *testing.T) {
 		{"missing_demo_heading", strings.Replace(string(cleanPost), "## Demo", "Demo paragraph without heading", 1)},
 	} {
 		_ = os.WriteFile(filepath.Join(entryDir, "post.md"), []byte(badCase.body), 0o600)
+		// Bind deliberate bad content only in this synthetic fixture so this
+		// regression still exercises privacy/headings, not the new stale gate.
+		fixtureState, fixtureExtra, loadErr := LoadState(statePath)
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		fixtureState.WordingApproval.PostSHA256, _ = FileSHA256(filepath.Join(entryDir, "post.md"))
+		if err := SaveState(statePath, fixtureState, fixtureExtra); err != nil {
+			t.Fatal(err)
+		}
 		code, _, _ = runCLI(t, "validate", "--state", statePath)
 		if code == 0 {
 			t.Fatalf("case %s: expected validate to fail (exit 1), but it passed!", badCase.name)
@@ -266,6 +293,14 @@ func TestReviewPoint1ValidateScansEntryHeadingsAndContractChecks(t *testing.T) {
 
 	// Restore clean post, but plant a leak inside symlinked entry/code (repoDir) and commit it so git tree is clean: guide's ScanPrivateFindings must follow entry/code!
 	_ = os.WriteFile(filepath.Join(entryDir, "post.md"), cleanPost, 0o600)
+	fixtureState, fixtureExtra, loadErr := LoadState(statePath)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	fixtureState.WordingApproval.PostSHA256, _ = FileSHA256(filepath.Join(entryDir, "post.md"))
+	if err := SaveState(statePath, fixtureState, fixtureExtra); err != nil {
+		t.Fatal(err)
+	}
 	_ = os.WriteFile(filepath.Join(repoDir, "leak.txt"), []byte("aws=AKIA1234567890ABCDEF\n"), 0o600)
 	gitBin := gitBinary()
 	cmd := exec.Command(gitBin, "-C", repoDir, "add", "leak.txt")
@@ -314,6 +349,7 @@ func TestWriteDoneHonorsPrivateReviewedMark(t *testing.T) {
 	mustOK("demo", "set", "--state", statePath, "--rough-approved", "--url", "https://demo.example.com/archive-2026")
 	entryDir := filepath.Join(tmp, "entry")
 	mustOK("write", "init", "--state", statePath, "--entry-dir", entryDir)
+	completeSyntheticDraft(t, entryDir)
 
 	leakLine := "contact me at alex.personal@mail.test"
 	codeFile := filepath.Join(entryDir, "code", "notes.txt")
@@ -325,7 +361,7 @@ func TestWriteDoneHonorsPrivateReviewedMark(t *testing.T) {
 	}
 
 	// Without a mark, write done refuses on the unmarked leak.
-	code, _, errStr := runCLI(t, "write", "done", "--state", statePath)
+	code, _, errStr := runCLI(t, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.", "--state", statePath)
 	if code == 0 || !strings.Contains(errStr, "private data or secret") {
 		t.Fatalf("expected write done to refuse on an unmarked leak, got code=%d err=%s", code, errStr)
 	}
@@ -337,7 +373,7 @@ func TestWriteDoneHonorsPrivateReviewedMark(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, _, errStr = runCLI(t, "write", "done", "--state", statePath)
+	code, _, errStr = runCLI(t, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.", "--state", statePath)
 	if code != 0 {
 		t.Fatalf("expected write done to honor the person-confirmed mark, got code=%d err=%s", code, errStr)
 	}
@@ -363,7 +399,7 @@ func TestWriteDoneRefusesBeforeRulesConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, _, errStr := runCLI(t, "write", "done", "--state", statePath, "--entry-dir", entryDir)
+	code, _, errStr := runCLI(t, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.", "--state", statePath, "--entry-dir", entryDir)
 	if code != 2 || !strings.Contains(errStr, "rules confirm") || !strings.Contains(errStr, "only the person") {
 		t.Fatalf("expected exit 2 naming `rules confirm` as the person's own step, got code=%d err=%s", code, errStr)
 	}
@@ -1078,6 +1114,7 @@ func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("write init failed: %s", errStr)
 	}
+	completeSyntheticDraft(t, entryDir)
 	postBytes, err := os.ReadFile(filepath.Join(entryDir, "post.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -1086,7 +1123,7 @@ func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
 	if strings.Contains(postText, "<!--") || !strings.Contains(postText, "## What I Built") || !strings.Contains(postText, "newyearchallenge") {
 		t.Fatalf("unexpected scaffolded post.md:\n%s", postText)
 	}
-	code, _, errStr = runCLI(t, "write", "done", "--state", statePath)
+	code, _, errStr = runCLI(t, "write", "done", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional test participant: I approve the shown wording.", "--state", statePath)
 	if code != 0 {
 		t.Fatalf("write done failed: %s", errStr)
 	}
@@ -1139,6 +1176,10 @@ func TestAloneFullNineStagesAndValidatorGate(t *testing.T) {
 		t.Fatalf("expected stale hash lock after editing post.md, got code=%d err=%s", code, errStr)
 	}
 
+	// A changed draft requires fresh fictional wording approval before re-validation.
+	if code, _, errStr = runCLI(t, "write", "done", "--state", statePath, "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note", "Fictional participant approves the changed text."); code != 0 {
+		t.Fatal(errStr)
+	}
 	// Re-validate + interactive TTY confirm-person unlocks Submit again.
 	if code, _, errStr = runCLI(t, "validate", "--state", statePath); code != 0 {
 		t.Fatalf("re-validate failed: %s", errStr)

@@ -10,11 +10,21 @@ metadata:
 ---
 # challenge-guide — agent-led challenge preparation
 
-**Draft / unaccepted.** Read `WALKTHROUGH.md`: a short agent runbook drawn from the completed Yearbook work, not proof of guide acceptance. The person says “Help me enter a challenge”; the agent does technical work and asks one complete plain question at a time.
+**Draft / unaccepted.** This installed skill contains the complete short route below; no external walkthrough file is required. It is drawn from the Yearbook workflow, not proof of guide acceptance. The person says “Help me enter a challenge”; the agent does technical work and asks one complete plain question at a time.
 
 Use existing Bashy/Bash#, Git, the Go toolchain in `go.mod`, and sibling `validate.bsh`. Explain setup changes first. Discover existing viewer/browser tools; show the actual page, exercise its actions, take changes and show it again. Team/media/reminder features remain optional.
 
-Use `--json` with each operational command and explicit private `--state`. Start `init --rules FILE`, then read `status` and `next` after every step. Check exit status and stderr; errors may be plain text despite `--json`. On failure explain the blocker, follow its reported command or consult `--help`/`status`; never skip a gate. Follow nine stages: rules/deadline, one agreed idea, plan, build/test, demo/page review, write, validate, submit, look back.
+Use `--json` with each operational command and explicit private `--state`. Start `init --rules FILE`, then read `status` and `next` after every step. Check exit status and stderr; errors may be plain text despite `--json`. On failure explain the blocker, follow its reported command or consult `--help`/`status`; never skip a gate. Follow these nine stages with `bashy challenge-guide`:
+
+1. **Rules:** find a challenge, read its official rules/deadline, prepare rules JSON and `init --rules FILE --state STATE --json`. Ask the complete eligibility question; only after an explicit answer record `rules confirm --note TEXT --state STATE --json`.
+2. **Idea:** ask what the person wants to make; `idea propose`, then record only their agreed `idea choose --idea ID`, both with `--state STATE --json`.
+3. **Plan:** ask the person for their ready date; never silently pick today. Record `plan set --ready-on DATE --state STATE --json`. Reminders are optional and separately authorized.
+4. **Build:** implement the agreed small project; test it and run its README in a clean clone. Then `build check --repo-dir DIR --fresh-clone-ok --state STATE --json`. Record actual credits and real links only.
+5. **Demo:** show the built page with an existing viewer/browser tool, exercise actions, ask for changes, revise and show again. Only after explicit approval record `demo set --file FILE --rough-approved --state STATE --json` (or its real approved URL).
+6. **Write:** `write init --entry-dir DIR --state STATE --json` generates `[DRAFT GAP: ...]` markers, not verified facts. Fill them from the actual approved build. Ask for the person's own why and learning words; never invent them. Show the COMPLETE final draft, then ask whether they approve that exact wording. Only after the explicit answer run `write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT --state STATE --json`, copying the supplied answer into TEXT. These flags record testimony, not authenticated human identity. Gaps or missing answers must remain blocked.
+7. **Validate:** check the exact public files, images/metadata, links and claims; `validate --state STATE --json`. A changed draft requires full-text review and fresh wording approval before revalidation. Report skipped coverage; a second assistant may review if available.
+8. **Submit:** STOP at the person-only `confirm-person` terminal gate; never run it or synthesize a yes. The person retains sign-in, terms and Publish. Separate authorized browser preparation is described below; a chat-only replacement gate is not implemented.
+9. **Look back:** after actual person publication, verify the live URL before `record-submitted`; record lessons with `look-back --lesson TEXT --state STATE --json`. Draft requested comments for review, never automatically post them.
 
 Record `rules confirm`, `idea choose` and `demo set --rough-approved` only from exact person answers to complete questions. Never fabricate approval. **Never run `confirm-person` as an agent:** its final person-only terminal gate remains implemented; a chat-only replacement does not exist. Stop there until the person acts. No scripted rehearsal substitutes for fresh-agent acceptance.
 

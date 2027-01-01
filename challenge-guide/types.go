@@ -215,6 +215,16 @@ type HistoryEvent struct {
 	Event string `json:"event"`
 }
 
+// WordingApproval is agent-recorded testimony, not authenticated person identity.
+type WordingApproval struct {
+	PostSHA256     string `json:"post_sha256"`
+	FullDraftShown bool   `json:"full_draft_shown"`
+	OwnWordsAsked  bool   `json:"own_words_asked"`
+	Approved       bool   `json:"approved"`
+	Note           string `json:"note"`
+	RecordedAt     string `json:"recorded_at"`
+}
+
 type StateDoc struct {
 	Schema               string          `json:"schema"`
 	ChallengeID          string          `json:"challenge_id"`
@@ -241,6 +251,7 @@ type StateDoc struct {
 	Build                BuildState      `json:"build,omitempty"`
 	Demo                 DemoState       `json:"demo,omitempty"`
 	EntryDir             string          `json:"entry_dir,omitempty"`
+	WordingApproval      WordingApproval `json:"wording_approval,omitempty"`
 	WriteEditedByPerson  bool            `json:"write_edited_by_person,omitempty"`
 	Validation           ValidationState `json:"validation,omitempty"`
 	Submission           SubmissionState `json:"submission,omitempty"`

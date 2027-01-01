@@ -21,6 +21,27 @@ tools are separate from this guide and need explicit authorization for live form
 preparation; sign-in, terms and Publish remain with the person. These instructions
 add no browser automation, confirmation API or error-response schema.
 
+## Draft wording gate
+
+The installed skill contains the short route without requiring a separate
+walkthrough file. Before `write done`, the agent must ask for the person's own
+why/learning words, show the complete draft and ask approval of that wording.
+`--full-draft-shown --own-words-asked --wording-approved --approval-note TEXT`
+records explicit supplied testimony and the exact primary-file SHA-256. It is
+not an authenticated identity or a replacement for the terminal gate. Missing
+flags/answer, unresolved `[DRAFT GAP: ...]` markers or changed draft bytes block
+validation. Successful write initialization (including PDF), successful
+reapproval, and missing/stale/gapped wording checks clear prior validation/person
+confirmation. Failures before state load or prerequisite checks need not rewrite
+state; Submit still checks the current draft and its approval. Reapproval still
+requires new validation and person-terminal confirmation. Legacy states without
+wording testimony cannot pass by retaining the old edited boolean.
+
+Scaffolding never treats an idea description as implemented features or invents
+repository links, prior-work absence, entry-window/fresh-clone or AI-use claims.
+Unknowns are marked gaps. Planning requires a supplied ready date; agent guidance
+must ask the person for it rather than silently choosing today.
+
 ## Coverage boundary
 
 Both scanners recognize selected text patterns, not all sensitive content. Neither

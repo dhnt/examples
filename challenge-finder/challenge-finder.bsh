@@ -6,7 +6,11 @@ set -euo pipefail
 unset BASHY_ADAPTER_EXEC
 export BASHY_HINTS=off
 here=${BASH_SOURCE[0]%/*}; [[ $here == "${BASH_SOURCE[0]}" ]] && here=.
+here=$(cd "$here" && pwd)
 root="$here"
+# The trimmed cached executable has no source path. Anchor only the default;
+# explicit relative overrides still resolve from the caller's working directory.
+export CHALLENGE_FINDER_DATA_DIR="${CHALLENGE_FINDER_DATA_DIR:-$here/data}"
 ext=; [[ ${OS:-} == Windows_NT || ${OSTYPE:-} == msys* || ${OSTYPE:-} == cygwin* ]] && ext=.exe
 bin="${BASHY_ADAPTER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/bashy/adapters}/examples/challenge-finder$ext"
 stale=false

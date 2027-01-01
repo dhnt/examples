@@ -44,12 +44,17 @@ replace a live review page's state. Keep private records outside public files.
    explicit approval. Keep fictional samples visibly labelled; inspect raw images
    too, since captions do not travel with every image use.
 6. **Write:** use `write init --entry-dir DIR --state STATE --json`; draft factual
-   text, ask for personal words, and show the result. Remove invented scaffold
+   text and ask for the person's own why and learning words. Replace every
+   `[DRAFT GAP: ...]` with verified facts, show the COMPLETE final draft, and ask
+   approval of that exact wording. Remove invented scaffold
    URLs and claims. Never call a repository or download public before it exists.
 7. **Validate:** inventory the exact source, page, images, metadata, posts and
    release files. Check privacy and claims separately from text patterns; use a
-   second assistant's look if available. Run `write done` and `validate` with
-   `--json`, report missing coverage and fix blockers. See README scan limits.
+   second assistant's look if available. Run `write done --full-draft-shown --own-words-asked --wording-approved
+   --approval-note TEXT` with the exact supplied answer, then `validate`, both
+   with `--json`. These flags are recorded testimony, not verified identity.
+   Missing/gapped/changed drafts require a new review and answer. Report missing
+   coverage and fix blockers. See README scan limits.
    Code publication, if needed for entry links, requires a separate explicit yes
    to the exact files; verify public readback and actual downloads afterward.
    Do not publish merely to obtain a green validator. Revalidate changed content.
