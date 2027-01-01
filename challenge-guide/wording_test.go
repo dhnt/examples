@@ -132,9 +132,14 @@ func TestWriteInitInvalidatesWordingAndTerminalForPostAndPDF(t *testing.T) {
 			for i := range rules.Prompts {
 				if rules.Prompts[i].ID == st.PromptID {
 					rules.Prompts[i].Needs = []string{"pdf"}
+					rules.Prompts[i].Tags = nil
+					rules.Prompts[i].RequiredSections = nil
 				}
 			}
 			// Preserve the normal rule file; this private fixture gets its own rules copy.
+			if !PDFOnly(rules, st.PromptID) {
+				t.Fatal("fixture must select PDF-only path")
+			}
 			rp := filepath.Join(tmp, "pdf-rules.json")
 			writeJSONFileForWording(t, rp, rules)
 			st.RulesPath = rp
@@ -191,5 +196,86 @@ func TestInstalledSkillContainsRouteWithoutWalkthrough(t *testing.T) {
 		if !strings.Contains(EmbeddedSkill, required) {
 			t.Fatalf("installed skill missing %q", required)
 		}
+	}
+}
+
+func TestNextAfterWriteInitRequiresWordingReviewForActualDraft(t *testing.T) {
+	for _, pdf := range []bool{false, true} {
+		name := "post"
+		if pdf {
+			name = "pdf"
+		}
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			state, entry, _ := setupEntryAtValidate(t, tmp)
+			st, extra, err := LoadState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Stage = "write"
+			if pdf {
+				rules, err := LoadRules(st.RulesPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range rules.Prompts {
+					if rules.Prompts[i].ID == st.PromptID {
+						rules.Prompts[i].Needs = []string{"pdf"}
+						rules.Prompts[i].Tags = nil
+						rules.Prompts[i].RequiredSections = nil
+					}
+				}
+				if !PDFOnly(rules, st.PromptID) {
+					t.Fatal("fixture must select PDF-only path")
+				}
+				rp := filepath.Join(tmp, "pdf-rules.json")
+				writeJSONFileForWording(t, rp, rules)
+				st.RulesPath = rp
+			}
+			if err := SaveState(state, st, extra); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, e := runCLI(t, "write", "init", "--state", state, "--entry-dir", entry); code != 0 {
+				t.Fatal(e)
+			}
+			before, err := os.ReadFile(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out, e := runCLI(t, "next", "--state", state, "--json")
+			if code != 0 {
+				t.Fatal(e)
+			}
+			var next struct {
+				Who     string `json:"who_next"`
+				Step    string `json:"next_step"`
+				Offered bool   `json:"submit_offered"`
+			}
+			if err := json.Unmarshal([]byte(out), &next); err != nil {
+				t.Fatal(err)
+			}
+			file := "post.md"
+			if pdf {
+				file = "entry.pdf"
+			}
+			for _, want := range []string{filepath.Join(entry, file), "complete actual draft", "own why/learning words", "exact wording", "--full-draft-shown", "--own-words-asked", "--wording-approved", "--approval-note TEXT", "supplied answer only", "--json"} {
+				if !strings.Contains(next.Step, want) {
+					t.Fatalf("missing %q in next: %s", want, next.Step)
+				}
+			}
+			if next.Who != "agent" || next.Offered {
+				t.Fatalf("wrong next actor or Submit offer: %+v", next)
+			}
+			if strings.Contains(next.Step, "write done --state") || (pdf && strings.Contains(next.Step, "post.md")) {
+				t.Fatalf("obsolete route: %s", next.Step)
+			}
+			after, err := os.ReadFile(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(before) != string(after) {
+				t.Fatal("next mutated approval state")
+			}
+		})
 	}
 }

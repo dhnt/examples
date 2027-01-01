@@ -680,7 +680,7 @@ func nextActionSummary(st *StateDoc, rules *RulesDoc, statePath string) (who str
 		if st.EntryDir == "" {
 			return "agent", fmt.Sprintf("Scaffold `post.md` from `rules.json` with `challenge-guide write init --entry-dir DIR --state %s`.", statePath), false
 		}
-		return "person", fmt.Sprintf("Edit `%s` in your own voice, verify claims and disclosures, then run `challenge-guide write done --state %s`.", filepath.Join(st.EntryDir, "post.md"), statePath), false
+		return "agent", fmt.Sprintf("Show the complete actual draft `%s`, ask for the person's own why/learning words, incorporate them and show the complete final text, then ask approval of that exact wording. Only after their explicit answer record `challenge-guide write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT --state %s --json`, using the supplied answer only for TEXT; never invent it.", entryPrimaryPath(st), statePath), false
 	case "validate":
 		if !st.Validation.Passed {
 			return "agent", fmt.Sprintf("Run `challenge-guide validate --state %s` and fix every `missing` item (Submit stays locked until validation passes).", statePath), false
