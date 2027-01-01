@@ -700,8 +700,17 @@ func TestSyntheticFixtureParsingAndSavedCacheExcludeParagraphs(t *testing.T) {
 }
 
 func TestRefreshDateFieldsDoNotCacheOrPrintParagraphs(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/devto_new_year.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withDue := func(due string) string {
+		return strings.Replace(string(fixture), "<p>The fictional schedule ends on February 12, 2031 at 3:30 PM PST.</p>", `<span>Submissions due:</span><span>`+due+`</span>`, 1)
+	}
 	const prose = "Our imaginary island receives a new illustrated seaside story."
 	cases := []struct{ name, body, end, endAt string }{
+		{"machine deadline with date-only due", withDue("February 12, 2031. " + prose), "February 12, 2031 (time zone not found)", "2031-02-12T23:30:00Z"},
+		{"machine deadline with unknown due", withDue("See the rules. " + prose), "not found", "2031-02-12T23:30:00Z"},
 		{"monthly paragraph", `<p>Current challenge window · Eastern Time</p><p>Each calendar month. ` + prose + `</p>`, "Each calendar month (Eastern Time)", ""},
 		{"monthly arbitrary zone", `<p>Current challenge window · ` + prose + `</p><p>Each calendar month</p>`, "Each calendar month (time zone not found)", ""},
 		{"unknown window", `<p>Current challenge window · Eastern Time</p><p>Each calendar month except imaginary holidays. ` + prose + `</p>`, "not found", ""},
@@ -746,6 +755,14 @@ func TestRefreshDateFieldsDoNotCacheOrPrintParagraphs(t *testing.T) {
 			}
 			if rows[0].End != tc.end || rows[0].EndAt != tc.endAt {
 				t.Fatalf("date fact mismatch: %+v", rows[0])
+			}
+			if strings.HasPrefix(tc.name, "machine deadline") {
+				if !isClosed(rows[0], "2031-02-14") {
+					t.Fatal("validated past machine deadline no longer closes challenge", rows[0])
+				}
+				if isClosed(rows[0], "2031-02-11") {
+					t.Fatal("challenge closed before machine deadline", rows[0])
+				}
 			}
 			for _, jsonFlag := range []bool{false, true} {
 				var out bytes.Buffer

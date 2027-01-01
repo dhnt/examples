@@ -305,7 +305,12 @@ func parseDevToChallenge(pageURL, pageHTML, rulesHTML, today string) Challenge {
 			ch.End = "Each calendar month (" + zone + ")"
 		}
 	} else if m := reDevSubmissionsDue.FindStringSubmatch(cleanBody); len(m) == 2 {
-		ch.End, ch.EndAt = recognizedSubmissionDate(htmlToText(m[1]))
+		end, stamp := recognizedSubmissionDate(htmlToText(m[1]))
+		ch.End = end
+		// A date-only or unknown label must not erase a validated machine deadline.
+		if stamp != "" {
+			ch.EndAt = stamp
+		}
 	}
 
 	// What to build.
