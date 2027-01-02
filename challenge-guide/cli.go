@@ -1553,6 +1553,11 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 	if err := requireRulesConfirmed(st, statePath); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	// This run makes the earlier run's Needs-you request void (G-20).
+	if withdrawn := withdrawVoidNeedsYou(st); withdrawn != "" {
+		st.AddEvent(now, withdrawn)
+		fmt.Fprintln(stderr, withdrawn)
+	}
 	st.Validation = ValidationState{}
 	if err := SaveState(statePath, st, extra); err != nil {
 		return failMsg(stderr, 1, err.Error())

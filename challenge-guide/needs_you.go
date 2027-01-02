@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The final personal confirmation given in Needs you (CONTRACT.md G-18 to
@@ -65,20 +66,85 @@ func EntryFingerprint(st *StateDoc) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// The person must see all they confirm: the page and the lists show the
+// first 500 characters of a question, and the entry's name gets 60 of them.
+const (
+	needsYouQuestionMax = 500
+	needsYouNameMax     = 60
+)
+
+// needsYouShorter lists the validator's fixed wordings that the question says
+// in fewer words. "You checked it yourself" is said once, before the points.
+var needsYouShorter = strings.NewReplacer(
+	"only you can say that ", "",
+	"only you can say ", "",
+	"only you accept ", "you accept ",
+	"teams are not allowed", "no teams",
+	"the entry is your own work", "your own work",
+	", and the prior work is credited", ", prior work credited",
+)
+
+// needsYouPoint is one `you must check` line as the question carries it: the
+// rule's name and its text, without the words every line begins with.
+func needsYouPoint(line string) string {
+	p := CleanText(line)
+	if len(p) >= len("you must check") && strings.EqualFold(p[:len("you must check")], "you must check") {
+		p = strings.TrimSpace(p[len("you must check"):])
+	}
+	return needsYouShorter.Replace(p)
+}
+
+// needsYouName is the entry's name, cut at 60 characters.
+func needsYouName(name string) string {
+	r := []rune(CleanText(name))
+	if len(r) > needsYouNameMax {
+		return string(r[:needsYouNameMax-1]) + "…"
+	}
+	return string(r)
+}
+
 // needsYouQuestion is the one line the person reads: the entry's name, the
-// short fingerprint and the same points `confirm-person` prints.
+// short fingerprint, that nothing is published, and every point
+// `confirm-person` prints, in shorter words.
 func needsYouQuestion(st *StateDoc, fingerprint string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Challenge entry %q [%s]: confirm that you personally checked every point.", CleanText(st.ChallengeName), shortHash(fingerprint))
+	fmt.Fprintf(&b, "Entry %q [%s]. Nothing is published by this answer. Confirm only if you checked every point yourself:", needsYouName(st.ChallengeName), shortHash(fingerprint))
 	for i, line := range st.Validation.PersonChecks {
 		sep := ";"
 		if i == len(st.Validation.PersonChecks)-1 {
 			sep = "."
 		}
-		fmt.Fprintf(&b, " (%d) %s%s", i+1, CleanText(line), sep)
+		fmt.Fprintf(&b, " (%d) %s%s", i+1, needsYouPoint(line), sep)
 	}
-	b.WriteString(" Choose \"confirm\" only if every point is true. Nothing is published by this answer.")
 	return b.String()
+}
+
+// withdrawVoidNeedsYou withdraws the request of the validation run that a new
+// validate replaces, if it is still open. An answered request is the person's
+// record and stays; it counts for nothing (G-20). note is one line for the
+// person, empty when there was nothing to withdraw.
+func withdrawVoidNeedsYou(st *StateDoc) (note string) {
+	rec := st.Validation.NeedsYou
+	if rec == nil || !needsYouIDPattern.MatchString(rec.RequestID) {
+		return ""
+	}
+	short := rec.RequestID[:8]
+	raw, err := runBashyApprove("show", rec.RequestID, "--json")
+	if err != nil {
+		return ""
+	}
+	var v needsYouView
+	if json.Unmarshal(raw, &v) != nil || v.ID != rec.RequestID || v.Source != "needs" || v.Need == nil ||
+		len(v.Need.Refs) != 1 || v.Need.Refs[0] != needsYouRefPrefix+rec.Fingerprint {
+		return fmt.Sprintf("Needs-you request %s is not the one this guide raised; it was left as it is.", short)
+	}
+	if v.Decision != nil && v.Decision.Verdict != "" {
+		return fmt.Sprintf("Needs-you request %s of the earlier validation run was answered; it stays on record and counts for nothing.", short)
+	}
+	if _, err := runBashyApprove("forget", rec.RequestID); err != nil {
+		return fmt.Sprintf("Needs-you request %s of the earlier validation run could not be withdrawn (%v); it stays in Needs you and counts for nothing.", short, err)
+	}
+	return fmt.Sprintf("Needs-you request %s of the earlier validation run was withdrawn.", short)
 }
 
 type needsYouView struct {
@@ -238,6 +304,9 @@ func cmdConfirmRequest(f *parsedFlags, now time.Time, stdout, stderr io.Writer) 
 	}
 
 	if st.Validation.NeedsYou == nil {
+		if n := utf8.RuneCountInString(needsYouQuestion(st, EntryFingerprint(st))); n > needsYouQuestionMax {
+			return failMsg(stderr, 1, fmt.Sprintf("not confirmed: this entry has too many points for the page (%d characters, %d fit), so no request was raised; the person runs `challenge-guide confirm-person --state %s` in their own terminal", n, needsYouQuestionMax, statePath))
+		}
 		rec, rerr := raiseNeedsYou(st, now)
 		if rerr != nil {
 			return failMsg(stderr, 1, fmt.Sprintf("not confirmed: %v; the person can still run `challenge-guide confirm-person --state %s` in their own terminal", rerr, statePath))

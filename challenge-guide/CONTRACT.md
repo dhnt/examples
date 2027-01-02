@@ -259,8 +259,13 @@ never publishes.
 - G-18 `confirm-request`, after a passing `validate` of an unchanged
   entry, raises ONE needs request (`bashy approve request --kind
   approval`) and records its id in `state.json`. Its question carries the
-  entry's name, a 12-character fingerprint and every `you must check`
-  line that `confirm-person` prints; its options are exactly `confirm`
+  entry's name (cut at 60 characters), a 12-character fingerprint, the
+  sentence "Nothing is published by this answer" and every `you must
+  check` point that `confirm-person` prints, in shorter words, and is at
+  most 500 characters long, so that the person sees all of it. When the
+  points do not fit, nothing is raised: one line says that this entry
+  has too many points for the page and names `confirm-person` (exit 1).
+  Its options are exactly `confirm`
   and `refuse`; its ref is `challenge-guide-entry:FINGERPRINT`; it is due
   in 24 hours. The fingerprint is the SHA-256 over the challenge id and
   name, the prompt, the validated `post.md` hash, `entry/` tree digest
@@ -284,8 +289,12 @@ never publishes.
 - G-20 Changed entry. A change to `post.md`, the entry folder or the code
   commit after the request was raised, or a new `validate`, makes the
   request count for nothing, also when it was allowed; after a new
-  passing `validate`, `confirm-request` raises a new request. A change
-  after Submit was unlocked locks it again (G-14).
+  passing `validate`, `confirm-request` raises a new request. A new
+  `validate` withdraws the request it makes void (`bashy approve forget
+  ID`) while that request is undecided, and says so; an answered request
+  stays on record, and one that cannot be withdrawn stays in Needs you,
+  named in one line. A change after Submit was unlocked locks it again
+  (G-14).
 - G-21 Refused. A `deny`, or an `allow` with any option other than
   `confirm`, is not confirmed.
 - G-22 Expired. An answer given after the request was due, a request
@@ -314,7 +323,9 @@ The rule is judged by `TestNeedsYouRaisesOneRequest` (G-18),
 (G-20), `TestNeedsYouRefused` (G-21), `TestNeedsYouExpired` (G-22),
 `TestNeedsYouAgentAnswer` (G-23), `TestNeedsYouDefaultOrTimeoutAnswer`
 (G-24), `TestNeedsYouAnotherEntrysRequest` (G-25) and
-`TestNeedsYouForgedStateRecord` (G-26), with a stand-in `bashy` that
+`TestNeedsYouForgedStateRecord` (G-26), `TestNeedsYouQuestionFitsFivePoints`,
+`TestNeedsYouLongNameFits` and `TestNeedsYouTooManyPoints` (G-18, the
+500 characters) and `TestNeedsYouNewValidateWithdraws` (G-20), with a stand-in `bashy` that
 returns request views in the shape of `bashy-approve-v1`, and by
 `TestNeedsYouLive` against a real `bashy` named in
 `CHALLENGE_GUIDE_TEST_BASHY` (a test build that can stand in for a

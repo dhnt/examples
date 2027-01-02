@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The stand-in bashy of these tests is this test program itself: a small
@@ -140,6 +141,18 @@ func needsStandIn(dir string, args []string) int {
 			return 1
 		}
 		os.Stdout.Write(raw)
+		return 0
+	case "forget":
+		// Withdraws a request, pending or decided, whoever calls.
+		if len(args) < 3 || os.Getenv("CHALLENGE_GUIDE_NEEDS_STANDIN_NO_FORGET") != "" {
+			fmt.Fprintln(os.Stderr, "stand-in bashy: forget failed")
+			return 1
+		}
+		if err := os.Remove(filepath.Join(dir, "req-"+filepath.Base(args[2])+".json")); err != nil {
+			fmt.Fprintf(os.Stderr, "ask: no pending request matching %q\n", args[2])
+			return 1
+		}
+		fmt.Println("forgotten: 1")
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, "approve: only the human this request is for may answer it")
@@ -340,8 +353,9 @@ func TestNeedsYouRaisesOneRequest(t *testing.T) {
 	if len(st.Validation.PersonChecks) != 5 {
 		t.Fatalf("fixture must record five person checks, got %d", len(st.Validation.PersonChecks))
 	}
-	for _, line := range st.Validation.PersonChecks {
-		if !strings.Contains(question, line) {
+	for i, line := range st.Validation.PersonChecks {
+		rule := ExtractValidatorRuleName(strings.TrimPrefix(line, "you must check"))
+		if !strings.Contains(question, fmt.Sprintf("(%d) %s: ", i+1, rule)) {
 			t.Fatalf("question lacks the person check %q:\n%s", line, question)
 		}
 	}
@@ -819,5 +833,142 @@ func TestNeedsYouLive(t *testing.T) {
 	}
 	if code, _, _ := runCLI(t, "submit", "--state", statePath); code == 0 {
 		t.Fatal("live: Submit unlocked after a deny")
+	}
+}
+
+// question returns what the person reads for request id, and whether bashy
+// had to clip it for its lists.
+func (fx *needsFixture) question(id string) (text string, clipped bool) {
+	fx.t.Helper()
+	need := fx.view(id)["need"].(map[string]any)
+	if q, _ := need["question"].(string); q != "" {
+		return q, true
+	}
+	title, _ := need["title"].(string)
+	return title, false
+}
+
+// mustFitThePage asserts the whole question: at most 500 characters, not
+// clipped, with the no-publication sentence, the fingerprint and every point.
+func (fx *needsFixture) mustFitThePage(id string, points int) string {
+	fx.t.Helper()
+	q, clipped := fx.question(id)
+	if n := utf8.RuneCountInString(q); n > 500 || clipped {
+		fx.t.Fatalf("the question has %d characters (clipped=%v); the person must see all of it in 500:\n%s", n, clipped, q)
+	}
+	st, _, err := LoadState(fx.statePath)
+	if err != nil {
+		fx.t.Fatal(err)
+	}
+	if len(st.Validation.PersonChecks) != points {
+		fx.t.Fatalf("fixture must record %d person checks, got %d", points, len(st.Validation.PersonChecks))
+	}
+	fp := EntryFingerprint(st)
+	for _, want := range []string{"Nothing is published by this answer", "[" + fp[:12] + "]"} {
+		if !strings.Contains(q, want) {
+			fx.t.Fatalf("question lacks %q:\n%s", want, q)
+		}
+	}
+	for i, line := range st.Validation.PersonChecks {
+		rule := ExtractValidatorRuleName(strings.TrimPrefix(line, "you must check"))
+		if !strings.Contains(q, fmt.Sprintf("(%d) %s: ", i+1, rule)) {
+			fx.t.Fatalf("question dropped point %d (%s):\n%s", i+1, rule, q)
+		}
+	}
+	return q
+}
+
+// setChallengeName rewrites the entry's name in the state file.
+func (fx *needsFixture) setChallengeName(name string) {
+	fx.t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(mustRead(fx.t, fx.statePath), &doc); err != nil {
+		fx.t.Fatal(err)
+	}
+	doc["challenge_name"] = name
+	raw, _ := json.MarshalIndent(doc, "", "  ")
+	if err := os.WriteFile(fx.statePath, raw, 0o600); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+// G-18: the five usual points, whole, inside 500 characters.
+func TestNeedsYouQuestionFitsFivePoints(t *testing.T) {
+	fx := newNeedsFixture(t)
+	q := fx.mustFitThePage(fx.raise(), 5)
+	// The meaning of each point stays: what the person says, in fewer words.
+	for _, want := range []string{"18 or older", "one person's own", "your own work", "begun in the entry period", "prior work", "https://dev.to/page/official-hackathon-rules", "3 links not opened"} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("question lost %q:\n%s", want, q)
+		}
+	}
+}
+
+// G-18: a very long name is cut at 60 characters and pushes no point out.
+func TestNeedsYouLongNameFits(t *testing.T) {
+	fx := newNeedsFixture(t)
+	long := strings.Repeat("Ünïcode Challenge of the Very Long Name ", 12)
+	fx.setChallengeName(long)
+	fx.validate()
+	q := fx.mustFitThePage(fx.raise(), 5)
+	r := []rune(strings.TrimSpace(long))
+	if !strings.Contains(q, string(r[:59])) || strings.Contains(q, string(r[:61])) {
+		t.Fatalf("the name must be cut at 60 characters:\n%s", q)
+	}
+	fx.personAllow(fx.recordedID())
+	if code, _, errStr := fx.confirm(); code != 0 {
+		t.Fatalf("long name allowed in person: want exit 0, got %d: %s", code, errStr)
+	}
+}
+
+// G-18: more points than the page shows: one line, and no request.
+func TestNeedsYouTooManyPoints(t *testing.T) {
+	fx := newNeedsFixture(t)
+	val := filepath.Join(t.TempDir(), "many-points.bsh")
+	writeFullPassValidator(t, val)
+	body := string(mustRead(t, val))
+	extra := ""
+	for _, rule := range []string{"pdf content", "document rules", "country", "employer", "prize tax", "school"} {
+		extra += "echo 'you must check " + rule + ": read the rules page about this and say that it holds for you and for this entry'\n"
+	}
+	body = strings.Replace(body, "exit 0\n", extra+"exit 0\n", 1)
+	if err := os.WriteFile(val, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHALLENGE_GUIDE_VALIDATOR", val)
+	fx.validate()
+	fx.mustStayLocked("too many points", "too many points for the page", "confirm-person")
+	if fx.raisedCount() != 0 || fx.recordedID() != "" || strings.Contains(fx.calls(), "approve request") {
+		t.Fatalf("too many points: nothing may be raised, got count=%d id=%q calls:\n%s", fx.raisedCount(), fx.recordedID(), fx.calls())
+	}
+}
+
+// G-20: a new validate withdraws the open request it made void.
+func TestNeedsYouNewValidateWithdraws(t *testing.T) {
+	fx := newNeedsFixture(t)
+	id := fx.raise()
+	code, out, errStr := runCLI(t, "validate", "--state", fx.statePath)
+	if code != 0 {
+		t.Fatalf("validate failed: %s", errStr)
+	}
+	if fx.raisedCount() != 0 || !strings.Contains(fx.calls(), "approve forget "+id) || !strings.Contains(out+errStr, "withdrawn") {
+		t.Fatalf("a new validate must withdraw the open request %s and say so; count=%d\n%s%s\ncalls:\n%s", id, fx.raisedCount(), out, errStr, fx.calls())
+	}
+
+	// An answered request is the person's record: it stays, and counts for nothing.
+	id2 := fx.raise()
+	fx.personAllow(id2)
+	fx.validate()
+	if fx.raisedCount() != 1 || strings.Contains(fx.calls(), "approve forget "+id2) {
+		t.Fatalf("an answered request must not be withdrawn; count=%d calls:\n%s", fx.raisedCount(), fx.calls())
+	}
+	fx.mustSubmitLocked("answered request of an earlier run")
+
+	// bashy cannot withdraw it: it stays, and validate says so in one line.
+	id3 := fx.raise()
+	t.Setenv("CHALLENGE_GUIDE_NEEDS_STANDIN_NO_FORGET", "1")
+	code, out, errStr = runCLI(t, "validate", "--state", fx.statePath)
+	if code != 0 || !strings.Contains(out+errStr, "could not be withdrawn") || !strings.Contains(out+errStr, id3[:8]) {
+		t.Fatalf("failed withdrawal: validate must pass and say that request %s stays, got code=%d:\n%s%s", id3, code, out, errStr)
 	}
 }
