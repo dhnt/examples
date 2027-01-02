@@ -1,0 +1,23 @@
+{
+  "site": "Post",
+  "official": {
+    "status": "unavailable",
+    "source": "not checked"
+  },
+  "places": {
+    "comment": {
+      "name": "Comment on a post",
+      "fields": [
+        "page",
+        "text"
+      ],
+      "steps": [
+        "Sign in to the site on the left if needed and find the comment box.",
+        "Click Copy next to Text on the right and paste it into the comment box.",
+        "Review your comment, then submit it yourself.",
+        "Give the published comment address back to your assistant if you want it recorded."
+      ],
+      "source": "not checked"
+    }
+  }
+}
