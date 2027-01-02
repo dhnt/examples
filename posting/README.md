@@ -26,9 +26,11 @@ your posting sheet side by side is the default:
    have saved location details removed. Look for visible house numbers, mail
    or reflections too. If you need a change, ask for a new sheet.
 3. Click **Copy** beside each field on the right and paste it on the site on
-   the left. Choose the numbered photos from the page’s folder if you have
-   them. For a Nextdoor event, your assistant can give you a link that fills
-   in the text after you approve.
+   the left. Copied fields keep a green check mark, change to **Copy again** so
+   you can copy as often as needed, and track progress and required fields left
+   at the top (**Start over** clears the marks). Choose the numbered photos from
+   the page’s folder if you have them. For a Nextdoor event, your assistant can
+   give you a link that fills in the text after you approve.
 
 Bashy never reads, fills or clicks on the site. Only you publish or submit.
 Check the audience and preview first. After you submit, give the published
