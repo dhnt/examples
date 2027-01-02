@@ -290,11 +290,10 @@ never publishes.
   commit after the request was raised, or a new `validate`, makes the
   request count for nothing, also when it was allowed; after a new
   passing `validate`, `confirm-request` raises a new request. A new
-  `validate` withdraws the request it makes void (`bashy approve forget
-  ID`) while that request is undecided, and says so; an answered request
-  stays on record, and one that cannot be withdrawn stays in Needs you,
-  named in one line. A change after Submit was unlocked locks it again
-  (G-14).
+  `validate` voids the earlier confirmation, leaves the earlier request
+  on record, open or answered, and says in one line that it no longer
+  counts. The guide removes no request. A change after Submit was
+  unlocked locks it again (G-14).
 - G-21 Refused. A `deny`, or an `allow` with any option other than
   `confirm`, is not confirmed.
 - G-22 Expired. An answer given after the request was due, a request
@@ -325,7 +324,7 @@ The rule is judged by `TestNeedsYouRaisesOneRequest` (G-18),
 (G-24), `TestNeedsYouAnotherEntrysRequest` (G-25) and
 `TestNeedsYouForgedStateRecord` (G-26), `TestNeedsYouQuestionFitsFivePoints`,
 `TestNeedsYouLongNameFits` and `TestNeedsYouTooManyPoints` (G-18, the
-500 characters) and `TestNeedsYouNewValidateWithdraws` (G-20), with a stand-in `bashy` that
+500 characters) and `TestNeedsYouNewValidateLeavesRequest` (G-20), with a stand-in `bashy` that
 returns request views in the shape of `bashy-approve-v1`, and by
 `TestNeedsYouLive` against a real `bashy` named in
 `CHALLENGE_GUIDE_TEST_BASHY` (a test build that can stand in for a

@@ -1554,9 +1554,9 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 		return failMsg(stderr, 2, err.Error())
 	}
 	// This run makes the earlier run's Needs-you request void (G-20).
-	if withdrawn := withdrawVoidNeedsYou(st); withdrawn != "" {
-		st.AddEvent(now, withdrawn)
-		fmt.Fprintln(stderr, withdrawn)
+	if note := voidNeedsYouNote(st); note != "" {
+		st.AddEvent(now, note)
+		fmt.Fprintln(stderr, note)
 	}
 	st.Validation = ValidationState{}
 	if err := SaveState(statePath, st, extra); err != nil {

@@ -119,32 +119,15 @@ func needsYouQuestion(st *StateDoc, fingerprint string) string {
 	return b.String()
 }
 
-// withdrawVoidNeedsYou withdraws the request of the validation run that a new
-// validate replaces, if it is still open. An answered request is the person's
-// record and stays; it counts for nothing (G-20). note is one line for the
-// person, empty when there was nothing to withdraw.
-func withdrawVoidNeedsYou(st *StateDoc) (note string) {
+// voidNeedsYouNote is the one line for the person when a new validate replaces
+// a run that had a request, empty when it had none. The request stays on record
+// whatever its state: the guide removes none (G-20).
+func voidNeedsYouNote(st *StateDoc) string {
 	rec := st.Validation.NeedsYou
 	if rec == nil || !needsYouIDPattern.MatchString(rec.RequestID) {
 		return ""
 	}
-	short := rec.RequestID[:8]
-	raw, err := runBashyApprove("show", rec.RequestID, "--json")
-	if err != nil {
-		return ""
-	}
-	var v needsYouView
-	if json.Unmarshal(raw, &v) != nil || v.ID != rec.RequestID || v.Source != "needs" || v.Need == nil ||
-		len(v.Need.Refs) != 1 || v.Need.Refs[0] != needsYouRefPrefix+rec.Fingerprint {
-		return fmt.Sprintf("Needs-you request %s is not the one this guide raised; it was left as it is.", short)
-	}
-	if v.Decision != nil && v.Decision.Verdict != "" {
-		return fmt.Sprintf("Needs-you request %s of the earlier validation run was answered; it stays on record and counts for nothing.", short)
-	}
-	if _, err := runBashyApprove("forget", rec.RequestID); err != nil {
-		return fmt.Sprintf("Needs-you request %s of the earlier validation run could not be withdrawn (%v); it stays in Needs you and counts for nothing.", short, err)
-	}
-	return fmt.Sprintf("Needs-you request %s of the earlier validation run was withdrawn.", short)
+	return fmt.Sprintf("Needs-you request %s of the earlier validation run no longer counts; it stays on record.", rec.RequestID[:8])
 }
 
 type needsYouView struct {

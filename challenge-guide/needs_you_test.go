@@ -142,18 +142,6 @@ func needsStandIn(dir string, args []string) int {
 		}
 		os.Stdout.Write(raw)
 		return 0
-	case "forget":
-		// Withdraws a request, pending or decided, whoever calls.
-		if len(args) < 3 || os.Getenv("CHALLENGE_GUIDE_NEEDS_STANDIN_NO_FORGET") != "" {
-			fmt.Fprintln(os.Stderr, "stand-in bashy: forget failed")
-			return 1
-		}
-		if err := os.Remove(filepath.Join(dir, "req-"+filepath.Base(args[2])+".json")); err != nil {
-			fmt.Fprintf(os.Stderr, "ask: no pending request matching %q\n", args[2])
-			return 1
-		}
-		fmt.Println("forgotten: 1")
-		return 0
 	}
 	fmt.Fprintln(os.Stderr, "approve: only the human this request is for may answer it")
 	return 1
@@ -943,32 +931,71 @@ func TestNeedsYouTooManyPoints(t *testing.T) {
 	}
 }
 
-// G-20: a new validate withdraws the open request it made void.
-func TestNeedsYouNewValidateWithdraws(t *testing.T) {
-	fx := newNeedsFixture(t)
-	id := fx.raise()
-	code, out, errStr := runCLI(t, "validate", "--state", fx.statePath)
-	if code != 0 {
-		t.Fatalf("validate failed: %s", errStr)
+// G-20: a new validate leaves the earlier request on record, whatever its
+// state, says in one line that it no longer counts, and removes nothing.
+func TestNeedsYouNewValidateLeavesRequest(t *testing.T) {
+	cases := map[string]func(t *testing.T, fx *needsFixture) string{
+		"open": func(t *testing.T, fx *needsFixture) string { return fx.raise() },
+		"answered": func(t *testing.T, fx *needsFixture) string {
+			id := fx.raise()
+			fx.personAllow(id)
+			if code, _, errStr := fx.confirm(); code != 0 {
+				t.Fatalf("allowed: want exit 0, got %d: %s", code, errStr)
+			}
+			return id
+		},
+		"unavailable": func(t *testing.T, fx *needsFixture) string {
+			id := fx.raise()
+			if err := os.Remove(filepath.Join(fx.dir, "req-"+id+".json")); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		},
+		// A stale id and fingerprint pair, copied together from another entry.
+		"mismatched": func(t *testing.T, fx *needsFixture) string {
+			other := newNeedsFixture(t)
+			other.setChallengeName("Another Entry")
+			other.validate()
+			otherID := other.raise()
+			fx.raise()
+			fx.put(otherID, other.view(otherID))
+			st, extra, err := LoadState(fx.statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherSt, _, err := LoadState(other.statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.Validation.NeedsYou = otherSt.Validation.NeedsYou
+			if err := SaveState(fx.statePath, st, extra); err != nil {
+				t.Fatal(err)
+			}
+			return otherID
+		},
 	}
-	if fx.raisedCount() != 0 || !strings.Contains(fx.calls(), "approve forget "+id) || !strings.Contains(out+errStr, "withdrawn") {
-		t.Fatalf("a new validate must withdraw the open request %s and say so; count=%d\n%s%s\ncalls:\n%s", id, fx.raisedCount(), out, errStr, fx.calls())
-	}
-
-	// An answered request is the person's record: it stays, and counts for nothing.
-	id2 := fx.raise()
-	fx.personAllow(id2)
-	fx.validate()
-	if fx.raisedCount() != 1 || strings.Contains(fx.calls(), "approve forget "+id2) {
-		t.Fatalf("an answered request must not be withdrawn; count=%d calls:\n%s", fx.raisedCount(), fx.calls())
-	}
-	fx.mustSubmitLocked("answered request of an earlier run")
-
-	// bashy cannot withdraw it: it stays, and validate says so in one line.
-	id3 := fx.raise()
-	t.Setenv("CHALLENGE_GUIDE_NEEDS_STANDIN_NO_FORGET", "1")
-	code, out, errStr = runCLI(t, "validate", "--state", fx.statePath)
-	if code != 0 || !strings.Contains(out+errStr, "could not be withdrawn") || !strings.Contains(out+errStr, id3[:8]) {
-		t.Fatalf("failed withdrawal: validate must pass and say that request %s stays, got code=%d:\n%s%s", id3, code, out, errStr)
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			fx := newNeedsFixture(t)
+			id := setup(t, fx)
+			before := fx.raisedCount()
+			code, out, errStr := runCLI(t, "validate", "--state", fx.statePath)
+			if code != 0 {
+				t.Fatalf("validate failed: %s", errStr)
+			}
+			if strings.Contains(fx.calls(), "forget") || fx.raisedCount() != before {
+				t.Fatalf("a new validate must remove no request; count %d, was %d; calls:\n%s", fx.raisedCount(), before, fx.calls())
+			}
+			var lines []string
+			for _, l := range strings.Split(out+errStr, "\n") {
+				if strings.Contains(l, "Needs-you request") {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], id[:8]) || !strings.Contains(lines[0], "no longer counts") {
+				t.Fatalf("want one line that request %s no longer counts, got:\n%s%s", id[:8], out, errStr)
+			}
+			fx.mustSubmitLocked("request of an earlier run")
+		})
 	}
 }
