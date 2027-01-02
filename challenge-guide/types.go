@@ -193,6 +193,12 @@ type ValidationState struct {
 	EntryTreeSHA256 string   `json:"entry_tree_sha256,omitempty"`
 	CodeCommit      string   `json:"code_commit,omitempty"`
 	PersonConfirmed bool     `json:"person_confirmed"`
+	// PersonConfirmedVia is "needs-you" when the confirmation is the person's
+	// answer to NeedsYou (checked again at the Submit gate), empty for the
+	// typed yes of confirm-person. RunID names this validation run.
+	PersonConfirmedVia string           `json:"person_confirmed_via,omitempty"`
+	RunID              string           `json:"run_id,omitempty"`
+	NeedsYou           *NeedsYouRequest `json:"needs_you,omitempty"`
 }
 
 type SubmissionState struct {

@@ -61,6 +61,7 @@ Usage:
   challenge-guide write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT [--entry-dir DIR] [--state STATE.json] [--json]
   challenge-guide validate [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide confirm-person [--state STATE.json] [--now RFC3339] [--json]
+  challenge-guide confirm-request [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide submit [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide record-submitted --url HTTPS_URL [--side-forms-done] [--state STATE.json] [--now RFC3339] [--json]
   challenge-guide look-back --lesson TEXT [--repair TEXT] [--kb-note FILE] [--state STATE.json] [--now RFC3339] [--json]
@@ -451,6 +452,9 @@ func Main(argv []string, stdout, stderr io.Writer) int {
 
 	case "confirm-person":
 		return cmdConfirmPerson(f, now, stdout, stderr)
+
+	case "confirm-request":
+		return cmdConfirmRequest(f, now, stdout, stderr)
 
 	case "submit":
 		return cmdSubmit(f, now, stdout, stderr)
@@ -1549,6 +1553,11 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 	if err := requireRulesConfirmed(st, statePath); err != nil {
 		return failMsg(stderr, 2, err.Error())
 	}
+	// This run makes the earlier run's Needs-you request void (G-20).
+	if note := voidNeedsYouNote(st); note != "" {
+		st.AddEvent(now, note)
+		fmt.Fprintln(stderr, note)
+	}
 	st.Validation = ValidationState{}
 	if err := SaveState(statePath, st, extra); err != nil {
 		return failMsg(stderr, 1, err.Error())
@@ -1677,6 +1686,7 @@ func cmdValidate(f *parsedFlags, now time.Time, guideDir string, stdout, stderr 
 		EntryTreeSHA256: treeHash,
 		CodeCommit:      codeCommit,
 		PersonConfirmed: false,
+		RunID:           newValidationRunID(),
 	}
 	if StageIndex(st.Stage) < StageIndex("validate") {
 		st.Stage = "validate"
@@ -1762,6 +1772,7 @@ func cmdConfirmPerson(f *parsedFlags, now time.Time, stdout, stderr io.Writer) i
 	}
 
 	st.Validation.PersonConfirmed = true
+	st.Validation.PersonConfirmedVia = ""
 	if StageIndex(st.Stage) < StageIndex("submit") {
 		st.Stage = "submit"
 	}

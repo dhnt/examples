@@ -16,6 +16,8 @@ Use existing Bashy/Bash#, Git and the toolchain in `go.mod` (Go 1.27, toolchain 
 
 The agent may record exact person answers for rules, idea and rough-demo choices; it must never invent them. **The final `confirm-person` still requires the person in their own terminal.** A chat-only replacement is not implemented. An agent must never run it, synthesize its answer or treat a prior general yes as confirmation.
 
+A person who uses only the pages can instead answer, in Needs you, the one request that `confirm-request` raises; an agent may raise it and can never answer it (CONTRACT.md, G-18 to G-26).
+
 ## Draft wording approval
 
 `write init` leaves explicit `[DRAFT GAP: ...]` markers for unknown facts, links, build evidence and disclosures; an idea proposal is not proof of implemented features. Replace gaps using the approved built page and verified records. Ask for the person's own motivation and learning words, show the complete final draft, then ask approval of that exact wording. Record only the actual response with `write done --full-draft-shown --own-words-asked --wording-approved --approval-note TEXT --state STATE --json`.
