@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,8 +47,32 @@ func TestSiteShipped(t *testing.T) {
 			t.Errorf("%s: %+v", address, a)
 		}
 	}
-	if next := ask(t, home, "https://dev.to/new").Next; !strings.Contains(next, "posting.bsh' open recipes/comment.json comment ") {
-		t.Errorf("sheet next command: %s", next)
+	// The side-by-side command where the posting example is there, else the copy sheet.
+	rules, err := os.ReadFile("starters.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for name, b := range map[string][]byte{"apps/starters.yaml": rules, "posting/posting.bsh": nil} {
+		name = filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for base, want := range map[string]string{filepath.Join(root, "apps"): "posting.bsh' open recipes/comment.json comment ", t.TempDir(): ""} {
+		if want == "" {
+			want = "bashy browser --mode live copysheet "
+			if err := os.WriteFile(filepath.Join(base, "starters.yaml"), rules, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a, err := mayFill("https://dev.to/new", base, home, siteDay)
+		if err != nil || !strings.Contains(a.Next, want) {
+			t.Errorf("sheet next command: %q %v", a.Next, err)
+		}
 	}
 }
 

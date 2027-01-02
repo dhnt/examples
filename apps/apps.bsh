@@ -4391,6 +4391,13 @@ func mayFill(raw, base, home string, today time.Time) (siteAnswer, error) {
 		if err != nil {
 			return a, err
 		}
+		if _, err := os.Stat(posting); err != nil { // not shipped with every bashy
+			a.Next = "bashy browser --mode live copysheet fields.json"
+			fields, _ := json.Marshal(map[string]any{"title": "Paste into " + h, "fields": []map[string]string{{"label": "Text", "value": "THE TEXT TO POST"}}})
+			a.Steps = append(a.Steps, "First write fields.json: "+string(fields),
+				"The person opens "+raw+" beside the sheet, pastes and submits.")
+			break
+		}
 		a.Next = "bashy --bashsharp " + shellQuote(filepath.ToSlash(posting)) + " open recipes/comment.json comment draft.json post-sheet --json"
 		draft, _ := json.Marshal(map[string]string{"page": raw, "text": "THE TEXT TO POST"})
 		a.Steps = append(a.Steps, "First write draft.json: "+string(draft),
