@@ -34,8 +34,17 @@ The app itself needs no model; generating a shaping candidate does.
 This walkthrough requires Sprint 564 H2's CLI. It is an acceptance recipe,
 not a claim that the CLI exists in every released build. Check
 `bashy shape --help` before starting; follow its authentication/scope options.
+Run the commands in bashy (also on Windows). Choose the person whose app you
+are shaping: use the same principal name you supplied to `bashy app pair`.
+For an unpaired local walkthrough, choose a local name such as `demo-person`,
+or use the login name suggested by bashy if it reports a missing principal.
+Replace `YOUR_PRINCIPAL` below with your chosen name; keep it unchanged
+through approval and undo. This explicit choice selects an app version; it
+does not grant permission to approve someone else's app. The person reviews
+and runs Approve themselves.
 
 ```sh
+export BASHY_PRINCIPAL='YOUR_PRINCIPAL'
 bashy shape status hello-world
 bashy shape wish hello-world 'Change the displayed greeting from "Hello, World!" to "Hello, Shaping!".'
 # Replace CANDIDATE with the returned candidate ID.
