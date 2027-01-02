@@ -522,6 +522,10 @@ func TestNeedsYouAgentAnswer(t *testing.T) {
 			"person": map[string]any{"name": "tester", "way": "paired-chat"}}, "answered-by-human", true},
 		{"another host", map[string]any{"verdict": "allow", "by": "tester", "via": "remote", "option_id": "confirm",
 			"person": map[string]any{"name": "tester", "way": "remote"}}, "answered-by-human", true},
+		{"person record without the flag", map[string]any{"verdict": "allow", "by": "tester", "via": "board", "option_id": "confirm",
+			"person": map[string]any{"name": "tester", "way": "page"}}, "answered-by-human", false},
+		{"person record of another name", map[string]any{"verdict": "allow", "by": "mallory", "via": "board", "option_id": "confirm",
+			"person": map[string]any{"name": "mallory", "way": "page"}}, "answered-by-human", true},
 		{"flag without a person record", map[string]any{"verdict": "allow", "by": "tester", "via": "board", "option_id": "confirm"}, "answered-by-human", true},
 	}
 	for _, c := range cases {
@@ -585,6 +589,16 @@ func TestNeedsYouAnotherEntrysRequest(t *testing.T) {
 	fx.put(id, v)
 	fx.personAllow(id)
 	fx.mustStayLocked("another question", "validate")
+
+	// The same question under another fingerprint in the ref.
+	fx = newNeedsFixture(t)
+	id = fx.raise()
+	fx.personAllow(id)
+	v = fx.view(id)
+	ref := v["need"].(map[string]any)["refs"].([]any)[0].(string)
+	v["need"].(map[string]any)["refs"] = []any{ref[:len(ref)-8] + "00000000"}
+	fx.put(id, v)
+	fx.mustStayLocked("another fingerprint in the ref", "validate")
 
 	// Other options than confirm and refuse.
 	fx = newNeedsFixture(t)
@@ -679,6 +693,28 @@ func TestNeedsYouForgedStateRecord(t *testing.T) {
 		v["needs_you"].(map[string]any)["request_id"] = otherID
 	})
 	fx.mustStayLocked("record points at another allowed request", "validate")
+
+	// Reused: after a new validation of the same bytes, the record is pointed
+	// back at the request the person allowed for the earlier run.
+	fx = newNeedsFixture(t)
+	id = fx.raise()
+	fx.personAllow(id)
+	if code, _, errStr := fx.confirm(); code != 0 {
+		t.Fatalf("first run allowed: want exit 0, got %d: %s", code, errStr)
+	}
+	fx.validate()
+	st, _, err := LoadState(fx.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowFP := EntryFingerprint(st)
+	edit(fx, func(v map[string]any) {
+		v["person_confirmed"] = true
+		v["person_confirmed_via"] = "needs-you"
+		v["needs_you"] = map[string]any{"request_id": id, "fingerprint": nowFP}
+	})
+	fx.mustSubmitLocked("reused answer of an earlier validation run")
+	fx.mustStayLocked("reused answer, second call", "validate")
 
 	// The validated hashes are rewritten to fit a changed entry.
 	fx = newNeedsFixture(t)
