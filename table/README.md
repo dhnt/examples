@@ -12,7 +12,7 @@ source and build dependencies. The build forces the community edition and
 rejects extension directories. From this directory:
 
 ```sh
-bash register.sh
+bashy register.sh
 bashy table install
 bashy table status
 bashy table start

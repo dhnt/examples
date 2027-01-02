@@ -4,7 +4,7 @@ Run `go test ./...` with Bash# (bashy) and Go available. Tests use a local
 delegate, a temporary journal and a loopback service. No account is needed.
 See [the contract](CONTRACT.md) for the API sources and subset.
 
-From this directory run `bash register.sh` to register the command and skill.
+From this directory run `bashy register.sh` to register the command and skill.
 `bashy payment-options options` returns the default cash option. Pass one
 JSON array argument to replace the defaults. For example,
 

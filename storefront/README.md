@@ -150,7 +150,7 @@ stock is reserved. Keep the browser receipt or the original API request
 
 ### Cash and pasted details
 
-1. From the examples checkout, run `(cd payment-options && bash register.sh)`
+1. From the examples checkout, run `(cd payment-options && bashy register.sh)`
    as the user running this server. Keep the registered script accessible.
 2. Set the following in the server's launch shell. Replace example values
    with the instructions intended for buyers. Remove any entries you do

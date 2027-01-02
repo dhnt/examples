@@ -3,7 +3,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 runner=${BASHY_BIN:-bashy}
 if [ "$#" -ne 1 ] || [ -e "$1" ]; then
-  echo 'Usage: bash register.sh NEW_SOURCE_DIRECTORY (must not exist)' >&2
+  echo 'Usage: bashy register.sh NEW_SOURCE_DIRECTORY (must not exist)' >&2
   exit 2
 fi
 mkdir -p "$1"

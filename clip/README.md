@@ -78,7 +78,7 @@ hanging. Everything else works wherever ffmpeg/agg do.
 
 ## Shaping
 
-`clips` is a shapeable app: `bash register.sh` registers the command, the
+`clips` is a shapeable app: `bashy register.sh` registers the command, the
 skill and the shaped app (the public `bashy app add --type shaped` path).
 Then wish a change — at `/shape/clips/` on the console or
 `bashy shape wish clips "..."` — verify, preview, approve it for yourself,

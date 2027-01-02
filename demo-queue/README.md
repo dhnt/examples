@@ -112,7 +112,7 @@ fullscreen from its local button when browser policy requires a gesture.
 ## Shape the app
 
 ```sh
-bash ./register.sh
+bashy ./register.sh
 bashy app show demo-queue --json
 ```
 

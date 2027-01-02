@@ -17,7 +17,7 @@ toolkit (`initdb`, `pg_ctl`, `postgres`, `psql`), and Git. The install
 downloads source and frontend packages. From this directory:
 
 ```sh
-bash register.sh
+bashy register.sh
 bashy board install
 bashy board status
 bashy board start

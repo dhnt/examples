@@ -11,7 +11,7 @@ Requirements: `bashy`, Go 1.27.2, Git, Node 24 or later, and Corepack. The
 install downloads source and frontend packages. From this directory:
 
 ```sh
-bash register.sh
+bashy register.sh
 bashy notes install
 bashy notes status
 bashy notes start

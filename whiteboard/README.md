@@ -12,7 +12,7 @@ Requirements: `bashy`, Go 1.27.2, Git, Node, and Yarn. The install downloads
 source and frontend packages. From this directory:
 
 ```sh
-bash register.sh
+bashy register.sh
 bashy whiteboard install
 bashy whiteboard status
 bashy whiteboard start

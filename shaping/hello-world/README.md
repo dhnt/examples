@@ -8,7 +8,7 @@ freezing its words; lifecycle tests assert the requested words independently.
 ## Setup (both walkthroughs)
 
 Use a Bashy build supporting shaped web apps and a configured shaping agent.
-Run `bash register.sh /path/to/new/hello-world-source` from this directory,
+Run `bashy register.sh /path/to/new/hello-world-source` from this directory,
 choosing a new directory outside this repository. The script copies only app
 files and creates an independent Git checkout. Keep it for the app’s lifetime. Registration deliberately omits
 `--force`; inspect an existing registration instead of overwriting it.
