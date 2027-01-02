@@ -64,3 +64,8 @@ public field separately, including decoded link content. Allow dates and
 eight-digit link IDs. Never include source filenames in public text checks.
 Name the field and problem in a single sentence on refusal. Show the site
 host beside the button and clear fully transparent pixels in PNG copies.
+Mark copied fields with a green check mark, highlight the last copied field,
+count copied and required fields left with jump links, let Copy again and
+Start over work across reloads (storing only copy state, never field values),
+announce copy results for screen readers, and report refused clipboard access
+without marking the field.

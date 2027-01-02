@@ -170,8 +170,8 @@ func TestHTML(t *testing.T) {
 	out := x.run("sheet", "", true)
 	x.has(strings.ToLower(out), "my page/sheet.html", "double-click")
 	page := x.page()
-	x.has(page, "Desk &lt;/script&gt;&lt;img&gt;", "A &amp; B", "&lt;30", "<ol>", "navigator.clipboard", "photo-1.jpg", "photo-2.png", "default-src 'none'")
-	if strings.Count(page, ">Copy</button>") != 3 || strings.Count(page, "href=") != 1 || strings.Contains(page, "<script src") || strings.Contains(page, "front.jpg") || strings.Index(page, "photo-1.jpg") > strings.Index(page, "photo-2.png") {
+	x.has(page, "Desk &lt;/script&gt;&lt;img&gt;", "A &amp; B", "&lt;30", "<ol>", "navigator.clipboard", "photo-1.jpg", "photo-2.png", "default-src 'none'", `id="progress"`, `id="req-status"`, `id="req-links"`, `id="start-over"`, `role="status"`, "Copy again")
+	if strings.Count(page, ">Copy</button>") != 3 || strings.Count(page, "href=") != 1 || strings.Count(page, " data-required") != 2 || strings.Contains(page, "<script src") || strings.Contains(page, "front.jpg") || strings.Index(page, "photo-1.jpg") > strings.Index(page, "photo-2.png") {
 		t.Fatal("unsafe or incomplete page")
 	}
 }
