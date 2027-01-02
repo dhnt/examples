@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,6 +20,37 @@ import (
 	"testing"
 	"unicode/utf16"
 )
+
+func TestMain(m *testing.M) {
+	if logPath := os.Getenv("POSTING_STANDIN_LOG"); logPath != "" && len(os.Args) >= 2 && (os.Args[1] == "place" || os.Args[1] == "open") {
+		entry := map[string]any{"mode": os.Args[1]}
+		if os.Args[1] == "place" {
+			raw, _ := io.ReadAll(os.Stdin)
+			var plan map[string]any
+			if json.Unmarshal(raw, &plan) == nil {
+				entry["plan"] = plan
+			}
+		} else if len(os.Args) >= 3 {
+			entry["url"] = os.Args[2]
+		}
+		line, _ := json.Marshal(entry)
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = f.Write(append(line, '\n'))
+		_ = f.Close()
+		if os.Args[1] == "place" {
+			if os.Getenv("POSTING_STANDIN_FALLBACK") == "1" {
+				fmt.Println(`{"placed":false,"browser":"Firefox"}`)
+			} else {
+				fmt.Println(`{"placed":true,"browser":"Google Chrome"}`)
+			}
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 type object = map[string]any
 type trial struct {
@@ -530,5 +563,198 @@ func TestTransparentPNG(t *testing.T) {
 	}
 	if copyImage.At(0, 0) != (color.NRGBA{}) || copyImage.At(1, 0) != im.At(1, 0) {
 		t.Fatal("unexpected PNG colors", copyImage.At(0, 0), copyImage.At(1, 0))
+	}
+}
+
+func (x *trial) standIn(fallback bool) string {
+	x.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		x.Fatal(err)
+	}
+	logPath := x.path("opener.log")
+	_ = os.Remove(logPath)
+	x.Setenv("POSTING_OPENER", exe)
+	x.Setenv("POSTING_STANDIN_LOG", logPath)
+	x.Setenv("POSTING_SCREEN", "0,25,1440,875")
+	if fallback {
+		x.Setenv("POSTING_STANDIN_FALLBACK", "1")
+	} else {
+		x.Setenv("POSTING_STANDIN_FALLBACK", "")
+	}
+	return logPath
+}
+
+func readOpenerLog(t *testing.T, logPath string) []object {
+	t.Helper()
+	b, err := os.ReadFile(logPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []object
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if line == "" {
+			continue
+		}
+		entries = append(entries, decode(t, line))
+	}
+	return entries
+}
+
+func TestCommentRecipeAndOpenSideBySide(t *testing.T) {
+	for _, tc := range []struct {
+		name, siteURL, host string
+	}{
+		{"linkedin", "https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000001/", "www.linkedin.com"},
+		{"dev", "https://dev.to/example/sample-post-1a2b#comments", "dev.to"},
+		{"http", "http://example.org/posts/42", "example.org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := setup(t)
+			x.recipe = "recipes/comment.json"
+			x.place = "comment"
+			x.draft = object{"page": tc.siteURL, "text": "Helpful write-up </script><img> & thanks."}
+			logPath := x.standIn(false)
+
+			out := decode(t, x.run("open", "", true, "--json"))
+			if out["placed"] != true || out["approved"] != false || out["site"] != tc.siteURL {
+				t.Fatalf("unexpected open json: %v", out)
+			}
+			sheetURL := out["sheet"].(string)
+			if !strings.HasPrefix(sheetURL, "file:///") || !strings.HasSuffix(sheetURL, "/My%20page/sheet.html") {
+				t.Fatalf("unexpected sheet url: %q", sheetURL)
+			}
+			left := out["left"].(object)
+			right := out["right"].(object)
+			if left["x"] != float64(0) || left["y"] != float64(25) || left["width"] != float64(864) || left["height"] != float64(875) {
+				t.Fatalf("unexpected left bounds: %v", left)
+			}
+			if right["x"] != float64(864) || right["y"] != float64(25) || right["width"] != float64(576) || right["height"] != float64(875) {
+				t.Fatalf("unexpected right bounds: %v", right)
+			}
+
+			calls := readOpenerLog(t, logPath)
+			if len(calls) != 1 || calls[0]["mode"] != "place" {
+				t.Fatalf("expected 1 place call, got %v", calls)
+			}
+			plan := calls[0]["plan"].(object)
+			if plan["action"] != "open" || plan["left_ratio"] != 0.6 || plan["separate_windows"] != true {
+				t.Fatalf("unexpected plan: %v", plan)
+			}
+			wins := plan["windows"].([]any)
+			if len(wins) != 2 {
+				t.Fatalf("expected 2 windows, got %v", wins)
+			}
+			w0, w1 := wins[0].(object), wins[1].(object)
+			if w0["role"] != "site" || w0["url"] != tc.siteURL || w1["role"] != "sheet" || w1["url"] != sheetURL {
+				t.Fatalf("unexpected windows: %v %v", w0, w1)
+			}
+
+			page := x.page()
+			x.has(page, "Helpful write-up &lt;/script&gt;&lt;img&gt; &amp; thanks.", "<span>"+tc.host+"</span>", "default-src 'none'")
+			if strings.Count(page, ">Copy</button>") != 1 || strings.Contains(page, "<script src") {
+				t.Fatalf("unexpected comment sheet html")
+			}
+			info, err := os.Stat(x.path("My page/sheet.html"))
+			if err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+				t.Fatal("sheet permissions")
+			}
+
+			// Approve then re-open existing folder, and verify tampering blocks open.
+			x.run("approve", "APPROVE", true)
+			logPath = x.standIn(false)
+			reopened := decode(t, x.run("open", "", true, "--json"))
+			if reopened["approved"] != true || reopened["placed"] != true {
+				t.Fatalf("expected approved reopen, got %v", reopened)
+			}
+			if len(readOpenerLog(t, logPath)) != 1 {
+				t.Fatal("expected opener call on verified reopen")
+			}
+			x.write("My page/sheet.html", []byte(strings.Replace(page, "Helpful", "Changed", 1)))
+			logPath = x.standIn(false)
+			x.run("open", "", false)
+			if calls := readOpenerLog(t, logPath); len(calls) != 0 {
+				t.Fatalf("tampered sheet must not invoke opener, got %v", calls)
+			}
+		})
+	}
+}
+
+func TestOpenFallback(t *testing.T) {
+	x := setup(t)
+	x.recipe = "recipes/comment.json"
+	x.place = "comment"
+	siteURL := "https://dev.to/example/post-slug#comments"
+	x.draft = object{"page": siteURL, "text": "Clear explanation."}
+	logPath := x.standIn(true)
+
+	res := decode(t, x.run("open", "", true, "--json"))
+	if res["placed"] != false || !strings.Contains(strings.ToLower(res["note"].(string)), "side by side") {
+		t.Fatalf("unexpected fallback json: %v", res)
+	}
+	calls := readOpenerLog(t, logPath)
+	if len(calls) != 3 || calls[0]["mode"] != "place" || calls[1]["mode"] != "open" || calls[1]["url"] != siteURL || calls[2]["mode"] != "open" || calls[2]["url"] != res["sheet"] {
+		t.Fatalf("unexpected fallback calls: %v", calls)
+	}
+	// Plain text output must also say windows could not be placed side by side.
+	logPath = x.standIn(true)
+	text := x.run("open", "", true)
+	x.has(strings.ToLower(text), "side by side", "normally")
+	if len(readOpenerLog(t, logPath)) != 3 {
+		t.Fatal("expected fallback opener calls on plain text run")
+	}
+
+	// Open also works with existing recipes (e.g. Marketplace with photos).
+	m := setup(t)
+	logPath = m.standIn(false)
+	mOut := decode(t, m.run("open", "", true, "--json"))
+	if mOut["placed"] != true || mOut["site"] != "https://www.facebook.com/marketplace/" {
+		t.Fatalf("unexpected marketplace open: %v", mOut)
+	}
+	mCalls := readOpenerLog(t, logPath)
+	if len(mCalls) != 1 || mCalls[0]["mode"] != "place" || mCalls[0]["plan"].(object)["action"] != "open" {
+		t.Fatalf("unexpected marketplace opener calls: %v", mCalls)
+	}
+}
+
+func TestOpenRefusedAddressAndOwner(t *testing.T) {
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"file:///etc/passwd",
+		"data:text/html,<script>alert(1)</script>",
+		"ftp://example.org/post",
+		"https://user:pass@example.org/post",
+		"https://example.org/post?token=secret",
+		"",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			x := setup(t)
+			x.recipe = "recipes/comment.json"
+			x.place = "comment"
+			x.draft = object{"page": bad, "text": "Great post."}
+			logPath := x.standIn(false)
+			x.checkError(x.run("open", "", false), "page")
+			if calls := readOpenerLog(t, logPath); len(calls) != 0 {
+				t.Fatalf("refused url %q invoked opener: %v", bad, calls)
+			}
+		})
+	}
+	x := setup(t)
+	x.recipe = "recipes/comment.json"
+	x.place = "comment"
+	x.draft = object{"page": "https://example.org/p/1", "text": "Call 555-0100"}
+	logPath := x.standIn(false)
+	x.checkError(x.run("open", "", false), "text", "phone")
+	if calls := readOpenerLog(t, logPath); len(calls) != 0 {
+		t.Fatalf("private detail invoked opener: %v", calls)
+	}
+	x.draft["text"] = "Clean comment."
+	x.owner = "false"
+	x.has(x.run("open", "", false), "owner")
+	if calls := readOpenerLog(t, logPath); len(calls) != 0 {
+		t.Fatalf("non-owner invoked opener: %v", calls)
 	}
 }

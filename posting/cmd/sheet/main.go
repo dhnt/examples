@@ -111,10 +111,17 @@ func main() {
 		readDraft(os.Args[2])
 		return
 	}
+	if len(os.Args) == 4 && os.Args[1] == "open" {
+		runOpen(os.Args[2], os.Args[3])
+		return
+	}
 	const retry = "Choose a new folder where you can save the page."
 	var fields map[string]any
 	if len(os.Args) != 4 || os.Args[1] != "render" || json.NewDecoder(os.Stdin).Decode(&fields) != nil {
 		fail("Check the draft and try again.")
+	}
+	if p, ok := fields["page"].(string); !ok || validateSiteURL(p) != nil {
+		fail("Enter an http or https address for the page.")
 	}
 	fit(fields)
 	var hashes []string

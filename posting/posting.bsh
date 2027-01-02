@@ -2,28 +2,38 @@
 ~~~skill as guide
 ---
 name: posting
-description: Prepare a private posting sheet for Facebook Marketplace or Nextdoor and record owner approval.
+description: Prepare a private posting sheet, open the site and sheet side by side in the owner's browser, and record owner approval.
 ---
 Only an authenticated owner's host may set POSTING_OWNER=true.
-Run bashy posting sheet RECIPE PLACE DRAFT NEW_FOLDER [--json].
-Use recipes/marketplace.json item or recipes/nextdoor.json item or event.
-See sample.json for the draft. Put JPEG and PNG files beside the draft
-and list their filenames in photos. Keep all files private.
+Side-by-side manual opening is the default whenever a site's terms or record
+forbid automation. Never read, fill or click on the site, and never publish or
+sign in.
+
+Run bashy posting open RECIPE PLACE DRAFT FOLDER [--json] to open the site on
+the left and the private sheet on the right in separate browser windows (or
+both normally when windows cannot be placed). Use sheet to write the folder
+without opening it.
+Use recipes/comment.json comment (draft with page and text) for a plain comment
+on a post such as LinkedIn or DEV, or recipes/marketplace.json item or
+recipes/nextdoor.json item or event. See sample.json for a full draft. Put JPEG
+and PNG files beside the draft and list their filenames in photos. Keep all
+files private.
 
 Show the owner the page and ask if they approve the exact place, text and
 photos. Only after explicit confirmation run approve with the same arguments
 and APPROVE on standard input. Use check to verify a saved approval.
-For any change, make a new sheet and ask again. Never publish or sign in.
+For any change, make a new sheet and ask again. Record any post or comment
+address the owner gives back as before.
 ~~~
 set -eu
 umask 077
 fail() { printf '%s\n' "$1" >&2; exit 2; }
 runner=${BASH:-${BASHY_SELF:-bashy}}
 here=$(dirname -- "$0")
-usage='Use posting sheet, approve or check followed by the site file, place, draft and folder, with optional --json.'
+usage='Use posting sheet, open, approve or check followed by the site file, place, draft and folder, with optional --json.'
 case "${1:-}" in
     help|-h|--help) printf '%s\n' "$usage"; exit 0 ;;
-    sheet|approve|check) verb=$1 ;;
+    sheet|open|approve|check) verb=$1 ;;
     *) fail "$usage" ;;
 esac
 [ "${POSTING_OWNER:-}" = true ] || fail 'Only the owner can open this page.'
@@ -32,7 +42,7 @@ if [ "$#" = 6 ] && [ "$6" = --json ]; then json=yes
 elif [ "$#" != 5 ]; then fail "$usage"; fi
 site=$2 place=$3 draft=$4 folder=$5
 case "$site" in
-    recipes/contra.json|recipes/fiverr.json|recipes/marketplace.json|recipes/nextdoor.json|recipes/upwork.json) site=$here/$site ;;
+    recipes/comment.json|recipes/contra.json|recipes/fiverr.json|recipes/marketplace.json|recipes/nextdoor.json|recipes/upwork.json) site=$here/$site ;;
 esac
 case "$folder" in
     /*|?:/*|?:\\*|\\\\*) ;;
@@ -57,14 +67,20 @@ jq_bashy -es --arg place "$place" '
    type=="object" and (($required-keys)==[]) and ((keys-$required-$optional)==[]);
  def plain: type=="string" and (gsub("\u200d";"") | gsub("\t";" ") | test("[^\\p{Z}\\s]") and (test("\\p{C}")|not));
  def page: plain and test("^https://([A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(/[A-Za-z0-9_./~-]*)?$");
+ def site_url: plain and test("^https?://[A-Za-z0-9._:\\[\\]-]+(?:/[^\\s\"\\x27<>\\\\]*)?(?:\\?[^\\s\"\\x27<>\\\\]*)?(?:#[^\\s\"\\x27<>\\\\]*)?$");
  def source: .=="not checked" or page;
  def form:
-   shape(["name","page","fields","steps","source"];["steps_source","share","encoded_limit","limit"])
-   and (.name|plain) and (.page|page) and (.source|source)
+   (.fields|type=="array" and index("text")!=null and (.-["title","price","text","photos","page"]==[]))
+   and (if (.fields|index("page"))!=null then
+          shape(["name","fields","steps","source"];["steps_source","encoded_limit","limit"])
+        else
+          shape(["name","page","fields","steps","source"];["steps_source","share","encoded_limit","limit"])
+          and (.page|page)
+          and ((has("share")|not) or (.share=="sharekit" and .page=="https://nextdoor.com/sharekit/" and .encoded_limit==3500))
+        end)
+   and (.name|plain) and (.source|source)
    and ((has("steps_source")|not) or (.steps_source|source))
    and (.steps|type=="array" and length>0 and all(.[];plain))
-   and (.fields|type=="array" and index("text")!=null and (.-["title","price","text","photos"]==[]))
-   and ((has("share")|not) or (.share=="sharekit" and .page=="https://nextdoor.com/sharekit/" and .encoded_limit==3500))
    and ([.limit?,.encoded_limit?]|map(select(.!=null))|length<=1)
    and (all(to_entries[]|select(.key=="limit" or .key=="encoded_limit")|.value;
           type=="number" and .>0 and .==floor));
@@ -102,6 +118,13 @@ jq_bashy -es --arg place "$place" '
  def issue($d;$check):
    if length!=2 or (.[0]|site|not) then "Choose a valid site file."
    elif (.[0].places|has($place)|not) then "Choose a place listed for this site."
+   elif (.[0].places[$place].fields|index("page"))!=null then
+     if ($d|shape(["page","text"];[])|not) then "Check the draft fields and include a page and text."
+     elif ($d.page|site_url|not) then "Enter an http or https address for the page."
+     elif ($d.page|test("[?&](key|token|secret|password|api_key|access_token|phone|email|address)=";"i")) then "Remove private details from the page."
+     elif ($d.text|type!="string" or (gsub("\n";" ")|plain|not)) then "Enter the text of the post."
+     else ([$check|to_entries[]|.key as $k|.value|problem($k)][0] // null)
+     end
    elif ($d|shape(["title","text"];["price","photos","link"])|not) then "Check the draft fields and include a title and text."
    elif ($d.title|plain|not) then "Enter a title for the post."
    elif ($d|has("price") and (.price|plain|not)) then "Enter a price or leave it out."
@@ -114,11 +137,12 @@ jq_bashy -es --arg place "$place" '
  if $error then {error:$error}
  else
    .[0] as $s | $s.places[$place] as $f |
+   (if ($f.fields|index("page"))!=null then $d.page else $f.page end) as $target |
    (reduce ["title","price"][] as $k ({prefix:""};
      if $d[$k]==null then .
      elif ($f.fields|index($k))!=null then .[$k]=$d[$k]
      else .prefix+=($d[$k]+"\n") end)) +
-   {site:$s.site,place:$place,destination:$f.name,page:$f.page,host:($f.page|split("/")[2]),steps:$f.steps,
+   {site:$s.site,place:$place,destination:$f.name,page:$target,host:($target|split("/")[2]|split("?")[0]|split("#")[0]),steps:$f.steps,
     source:$f.source,steps_source:($f.steps_source//$f.source),
     limit:($f.limit//$f.encoded_limit),encoded:($f|has("encoded_limit")),
     text:$d.text,suffix:(if $d.link then "\n\n"+$d.link else "" end),photos:($d.photos//[])}
@@ -132,7 +156,7 @@ issue=$(jq_bashy -r '.error // ""' "$work/fields") || fail 'Check the draft and 
 mkdir "$work/out" 2>/dev/null || fail 'Make room for temporary files and try again.'
 "$helper" render "$draft" "$work/out" < "$work/fields" > "$work/preview" || exit 2
 approved=false
-if [ "$verb" = sheet ]; then
+if [ "$verb" = sheet ] || { [ "$verb" = open ] && [ ! -e "$folder" ]; }; then
     { mkdir -- "$folder" && cp -- "$work/out/"* "$folder/"; } 2>/dev/null ||
         fail 'Choose a new folder where you can save the page.'
 else
@@ -144,6 +168,10 @@ else
         "$runner" cmp -s "$work/preview" "$record" ||
             fail 'Review and approve this page first.'
         approved=true
+    elif [ "$verb" = open ]; then
+        if [ -f "$record" ] && "$runner" cmp -s "$work/preview" "$record"; then
+            approved=true
+        fi
     else
         reply=
         IFS= read -r reply || :
@@ -154,13 +182,29 @@ else
         fi
     fi
 fi
+if [ "$verb" = open ]; then
+    target=$(jq_bashy -r '.page' "$work/preview") || fail 'Check the draft and try again.'
+    "$helper" open "$target" "$page" > "$work/opened" || exit 2
+fi
 if [ "$json" ]; then
-    jq_bashy -n --arg page "$page" --argjson approved "$approved" --arg verb "$verb" \
-        --slurpfile preview "$work/preview" '
-        {page:$page,approved:$approved} +
-        (if $approved and $verb=="approve" and $preview[0].share=="sharekit"
-         then {share_url:($preview[0].page+"?source=bashy&body="+($preview[0].text|@uri))}
-         else {} end)'
+    if [ "$verb" = open ]; then
+        jq_bashy -n --arg page "$page" --argjson approved "$approved" \
+            --slurpfile opened "$work/opened" '
+            {page:$page,approved:$approved} + $opened[0]'
+    else
+        jq_bashy -n --arg page "$page" --argjson approved "$approved" --arg verb "$verb" \
+            --slurpfile preview "$work/preview" '
+            {page:$page,approved:$approved} +
+            (if $approved and $verb=="approve" and $preview[0].share=="sharekit"
+             then {share_url:($preview[0].page+"?source=bashy&body="+($preview[0].text|@uri))}
+             else {} end)'
+    fi
+elif [ "$verb" = open ]; then
+    if jq_bashy -e '.placed == true' "$work/opened" >/dev/null 2>&1; then
+        printf 'Opened the site on the left and your posting sheet on the right. Copy and paste your text, then submit it yourself.\n'
+    else
+        printf 'Could not place the windows side by side, so both the site and your posting sheet were opened normally. Copy and paste your text, then submit it yourself.\n'
+    fi
 elif [ "$verb" = sheet ]; then
     case "$page" in
         "${HOME:-.}"/?*) printf 'In your home folder, double-click "%s" to review your post.' "${page#"$HOME"/}" ;;
