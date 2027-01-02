@@ -16,7 +16,8 @@ The agent-facing runbook requests `--json` results and checks exit status and
 stderr too: errors can remain plain text and need not contain a next command.
 The agent asks one complete plain question at a time. The agent may record exact person answers for rules, idea and
 rough-demo choices; it cannot infer or fabricate them. `confirm-person` remains
-person-only on a terminal, without a chat replacement. Fresh-agent acceptance
+person-only on a terminal, without a chat replacement. The agent may raise the
+Needs-you request of `confirm-request` (G-18 to G-26) and can never answer it. Fresh-agent acceptance
 stops at that gate; prior scripted rehearsals do not establish it. Existing browser
 tools are separate from this guide and need explicit authorization for live form
 preparation; sign-in, terms and Publish remain with the person. These instructions
@@ -246,6 +247,80 @@ These are existing limitations, not newly implemented safeguards.
   guide's own stage transitions; a person or agent may still draft
   `post.md` directly, by hand, before `rules confirm` — only reaching
   `validate`'s recorded result waits for it.
+
+## Needs-you confirmation (`confirm-request`)
+
+A second way to give the final personal confirmation, beside the typed
+`yes` of `confirm-person` (G-14, unchanged), for a person who uses only
+the pages. It uses `bashy approve` as it is and adds no mechanism of its
+own. The guide raises a question; it never answers one, and it still
+never publishes.
+
+- G-18 `confirm-request`, after a passing `validate` of an unchanged
+  entry, raises ONE needs request (`bashy approve request --kind
+  approval`) and records its id in `state.json`. Its question carries the
+  entry's name, a 12-character fingerprint and every `you must check`
+  line that `confirm-person` prints; its options are exactly `confirm`
+  and `refuse`; its ref is `challenge-guide-entry:FINGERPRINT`; it is due
+  in 24 hours. The fingerprint is the SHA-256 over the challenge id and
+  name, the prompt, the validated `post.md` hash, `entry/` tree digest
+  and code commit, the `you must check` lines and the id of that
+  validation run, so every `validate` gives a new one. The command exits
+  0 with Submit still locked and names the next step. While the request
+  is undecided, another call raises nothing and says that the answer is
+  awaited (exit 1). Before a passing validation, or after the entry
+  changed, it refuses as `confirm-person` does and raises nothing.
+- G-19 Allowed. A later `confirm-request` reads `bashy approve show ID
+  --json` and unlocks Submit only when all of this holds for the recorded
+  request id: it is a needs request of kind `approval` whose question,
+  options and ref are the ones the guide raises for the entry as it is
+  now; the verdict is `allow` with `decision.option_id` `confirm`;
+  `answered_in_person` is true and `decision.person.way` is `page` or
+  `terminal`; nobody answered on the person's behalf or instruction; and
+  the answer was given after the request was raised and before it was
+  due. `decision.via`, `decision.by` and `need_state` alone never count.
+  Anything else is `not confirmed` (exit 1, Submit locked) with one line
+  that says what to do next.
+- G-20 Changed entry. A change to `post.md`, the entry folder or the code
+  commit after the request was raised, or a new `validate`, makes the
+  request count for nothing, also when it was allowed; after a new
+  passing `validate`, `confirm-request` raises a new request. A change
+  after Submit was unlocked locks it again (G-14).
+- G-21 Refused. A `deny`, or an `allow` with any option other than
+  `confirm`, is not confirmed.
+- G-22 Expired. An answer given after the request was due, a request
+  still undecided after it was due, and a request that `bashy approve`
+  no longer knows are not confirmed.
+- G-23 Agent answer. An answer by a delegate, by an assistant on the
+  person's instruction, or any other answer without
+  `answered_in_person`, and a person's answer on a way other than `page`
+  or `terminal`, are not confirmed. The guide has no command that
+  answers a request.
+- G-24 Default or timeout answer. An answer that `bashy` gave itself (a
+  timeout pass, an owner rule, a precedent, a default option) is not
+  confirmed.
+- G-25 Another entry's request. A request whose ref, question or options
+  are not exactly those of this entry and this validation run, or whose
+  id is not the recorded one, is not confirmed, also when it was allowed
+  in person (a reused answer).
+- G-26 Forged record. The state file is not evidence of the answer:
+  `confirm-request` and the Submit gate ask `bashy approve` each time. A
+  state file that names another request, claims an answer, or sets
+  `person_confirmed` with `person_confirmed_via` `needs-you` without a
+  request that passes G-19 leaves Submit locked.
+
+The rule is judged by `TestNeedsYouRaisesOneRequest` (G-18),
+`TestNeedsYouAllowedUnlocksSubmit` (G-19), `TestNeedsYouChangedEntry`
+(G-20), `TestNeedsYouRefused` (G-21), `TestNeedsYouExpired` (G-22),
+`TestNeedsYouAgentAnswer` (G-23), `TestNeedsYouDefaultOrTimeoutAnswer`
+(G-24), `TestNeedsYouAnotherEntrysRequest` (G-25) and
+`TestNeedsYouForgedStateRecord` (G-26), with a stand-in `bashy` that
+returns request views in the shape of `bashy-approve-v1`, and by
+`TestNeedsYouLive` against a real `bashy` named in
+`CHALLENGE_GUIDE_TEST_BASHY` (a test build that can stand in for a
+person; skipped when unset). The terminal way records
+`person_confirmed` without a request, as before; this rule adds nothing
+to that way's own check.
 
 ## remind (`remind.bsh`)
 

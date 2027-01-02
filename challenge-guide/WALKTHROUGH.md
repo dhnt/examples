@@ -63,6 +63,7 @@ Do not build before the rules are confirmed and the idea is chosen. Ask before c
 8. **Submit:** stop at the current person-only terminal gate. Tell the person
    exactly why the guide cannot finish through chat alone. Never run or fake
    `confirm-person`; this is the present fresh-agent acceptance boundary.
+   For a person who uses only the pages, run `confirm-request`: they answer it in Needs you, then run it again.
    After the person completes it and separately authorizes browser preparation,
    an existing Bashy browser tool may fill the approved post in the live form;
    read back the visible fields and stop before Publish. The guide itself does
