@@ -1058,7 +1058,16 @@ func SubmitGateStatus(st *StateDoc) (bool, []string) {
 		reasons = append(reasons, ValidationStaleReasons(st)...)
 	}
 	if !st.Validation.PersonConfirmed {
-		reasons = append(reasons, "person-only checks (`you must check`: age, team rule, own work inside entry window, and accepting official rules) are not yet confirmed; run `challenge-guide confirm-person` on a TTY after reviewing them")
+		reasons = append(reasons, "person-only checks (`you must check`: age, team rule, own work inside entry window, and accepting official rules) are not yet confirmed; run `challenge-guide confirm-person` on a TTY after reviewing them, or answer in Needs you the request that `challenge-guide confirm-request` raises")
+	} else if st.Validation.PersonConfirmedVia != "" {
+		// A confirmation given in Needs you is asked of bashy again each
+		// time: the state file alone is not evidence of it (G-26).
+		if ok, _, why := needsYouAnswer(st); !ok || st.Validation.PersonConfirmedVia != needsYouVia {
+			if why == "" {
+				why = fmt.Sprintf("unknown way %q", CleanText(st.Validation.PersonConfirmedVia))
+			}
+			reasons = append(reasons, "the person's confirmation in Needs you does not hold ("+why+"); run `challenge-guide validate`, then `challenge-guide confirm-request`")
+		}
 	}
 	return len(reasons) == 0, reasons
 }
