@@ -4,12 +4,12 @@ github.com/qiangli/coreutils v0.0.0-20261227184248-bf5bb226857d h1:LcFftDUISSp2o
 github.com/qiangli/coreutils v0.0.0-20261227184248-bf5bb226857d/go.mod h1:hMrBJ8JSlv6uEM/xzCTdHOlpJnbf+M11AAfKDS1Sv10=
 github.com/qiangli/yoke v0.0.0-20261229212534-3887fa4e6b13 h1:izUZPb+q6HwW5g+s01vDwu0+nYIw1mVYEdHwp9hvbjs=
 github.com/qiangli/yoke v0.0.0-20261229212534-3887fa4e6b13/go.mod h1:kgTt21pUKeFxXrwmih5MXQGkfM4ksyOTbq+QQ92VYXk=
-github.com/qiangli/yoke v0.0.0-20270102112800-3c01dfbde433 h1:7YN7gvZfU4OkBweOhg74yaIp73uBtFEdxY1/MVe0RyE=
-github.com/qiangli/yoke v0.0.0-20270102112800-3c01dfbde433/go.mod h1:t+uBA/pOB20nnoHflKrHi3ozNtbTTLf4fwdTU4ytESU=
+github.com/qiangli/yoke v0.0.0-20270102152131-d4b40f9d6106 h1:O3siPHAcLnEm3nkAJ84+50i6gHYmOto3rvdUlWdCapU=
+github.com/qiangli/yoke v0.0.0-20270102152131-d4b40f9d6106/go.mod h1:t+uBA/pOB20nnoHflKrHi3ozNtbTTLf4fwdTU4ytESU=
 github.com/qiangli/yoke/pkg/core v0.0.0-20261229212534-3887fa4e6b13 h1:+0Od6xgSVYU0zLRj4hSY0495+3r7Hi2wjAmJN8FAhmw=
 github.com/qiangli/yoke/pkg/core v0.0.0-20261229212534-3887fa4e6b13/go.mod h1:ybqhQETcbitiU5EPDjB2sj0KwOiB8KzE9wdeukQC5ZM=
-github.com/qiangli/yoke/pkg/core v0.0.0-20270102112800-3c01dfbde433 h1:4QApx0yPoREWmO/99GEgdr5YtutIBqcnKtCQo9GJcs8=
-github.com/qiangli/yoke/pkg/core v0.0.0-20270102112800-3c01dfbde433/go.mod h1:1ZOBIR9srwgS33A4nVcL60scMfgEGv3P+DCuRxNzE3E=
+github.com/qiangli/yoke/pkg/core v0.0.0-20270102152131-d4b40f9d6106 h1:YovKmWHLZoyfjRefzPm5C58F8Pn2cGRLcG5Mr7r99y8=
+github.com/qiangli/yoke/pkg/core v0.0.0-20270102152131-d4b40f9d6106/go.mod h1:1ZOBIR9srwgS33A4nVcL60scMfgEGv3P+DCuRxNzE3E=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=
 github.com/spf13/cobra v1.10.2 h1:DMTTonx5m65Ic0GOoRY2c16WCbHxOOw6xxezuLaBpcU=
 github.com/spf13/cobra v1.10.2/go.mod h1:7C1pvHqHw5A4vrJfjNwvOdzYu0Gml16OCs2GRiTUUS4=

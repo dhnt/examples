@@ -563,12 +563,12 @@ github.com/qiangli/ollama v0.0.0-20261016181410-b0d0bbba93ab h1:OHRJGrZUjF6p04I8
 github.com/qiangli/ollama v0.0.0-20261016181410-b0d0bbba93ab/go.mod h1:I2nRWPzJSo6Di2rMFEbnKuWFzlQsc8M/GhlYJ8f/PZU=
 github.com/qiangli/yoke v0.0.0-20261229212534-3887fa4e6b13 h1:izUZPb+q6HwW5g+s01vDwu0+nYIw1mVYEdHwp9hvbjs=
 github.com/qiangli/yoke v0.0.0-20261229212534-3887fa4e6b13/go.mod h1:kgTt21pUKeFxXrwmih5MXQGkfM4ksyOTbq+QQ92VYXk=
-github.com/qiangli/yoke v0.0.0-20270102112800-3c01dfbde433 h1:7YN7gvZfU4OkBweOhg74yaIp73uBtFEdxY1/MVe0RyE=
-github.com/qiangli/yoke v0.0.0-20270102112800-3c01dfbde433/go.mod h1:t+uBA/pOB20nnoHflKrHi3ozNtbTTLf4fwdTU4ytESU=
+github.com/qiangli/yoke v0.0.0-20270102152131-d4b40f9d6106 h1:O3siPHAcLnEm3nkAJ84+50i6gHYmOto3rvdUlWdCapU=
+github.com/qiangli/yoke v0.0.0-20270102152131-d4b40f9d6106/go.mod h1:t+uBA/pOB20nnoHflKrHi3ozNtbTTLf4fwdTU4ytESU=
 github.com/qiangli/yoke/pkg/core v0.0.0-20261229212534-3887fa4e6b13 h1:+0Od6xgSVYU0zLRj4hSY0495+3r7Hi2wjAmJN8FAhmw=
 github.com/qiangli/yoke/pkg/core v0.0.0-20261229212534-3887fa4e6b13/go.mod h1:ybqhQETcbitiU5EPDjB2sj0KwOiB8KzE9wdeukQC5ZM=
-github.com/qiangli/yoke/pkg/core v0.0.0-20270102112800-3c01dfbde433 h1:4QApx0yPoREWmO/99GEgdr5YtutIBqcnKtCQo9GJcs8=
-github.com/qiangli/yoke/pkg/core v0.0.0-20270102112800-3c01dfbde433/go.mod h1:1ZOBIR9srwgS33A4nVcL60scMfgEGv3P+DCuRxNzE3E=
+github.com/qiangli/yoke/pkg/core v0.0.0-20270102152131-d4b40f9d6106 h1:YovKmWHLZoyfjRefzPm5C58F8Pn2cGRLcG5Mr7r99y8=
+github.com/qiangli/yoke/pkg/core v0.0.0-20270102152131-d4b40f9d6106/go.mod h1:1ZOBIR9srwgS33A4nVcL60scMfgEGv3P+DCuRxNzE3E=
 github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261226210835-0435cbe6a378 h1:4+Y/pQSa7Pw/P1sxW0wajyXQn9qdoUBULUcRuY3hUdc=
 github.com/qiangli/yoke/pkg/llmgw v0.0.0-20261226210835-0435cbe6a378/go.mod h1:a543r0O2N6o7ePYf+c3qfVxxHU/A9mAuMkPYv6rDxII=
 github.com/qiangli/yoke/pkg/oci v0.0.0-20261226210835-0435cbe6a378 h1:u9pfLx+0LcXO+aYnPgxfqgvl//Sf2NRFJLLy60aOmR0=
